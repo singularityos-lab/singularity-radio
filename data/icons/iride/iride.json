@@ -1,0 +1,359 @@
+{
+ "format": 1,
+ "canvas": [
+  236,
+  236
+ ],
+ "box": [
+  14,
+  5,
+  222,
+  208
+ ],
+ "stack": [
+  {
+   "layer": "layers/000.svg",
+   "piece": "antenna"
+  },
+  {
+   "layer": "layers/001.svg",
+   "piece": "antenna"
+  },
+  {
+   "layer": "layers/002.svg",
+   "piece": "antenna"
+  },
+  {
+   "layer": "layers/003.svg",
+   "piece": "case"
+  },
+  {
+   "layer": "layers/004.svg",
+   "piece": "case"
+  },
+  {
+   "clip": "M42 76H194A28 28 0 0 1 222 104V172A28 28 0 0 1 194 200H42A28 28 0 0 1 14 172V104A28 28 0 0 1 42 76Z",
+   "stack": [
+    {
+     "layer": "layers/005.svg",
+     "piece": "case"
+    },
+    {
+     "layer": "layers/006.svg",
+     "piece": "case"
+    },
+    {
+     "rim": "M42 76H194A28 28 0 0 1 222 104V172A28 28 0 0 1 194 200H42A28 28 0 0 1 14 172V104A28 28 0 0 1 42 76Z",
+     "light": [
+      14,
+      76,
+      222,
+      200
+     ],
+     "piece": "case"
+    }
+   ]
+  },
+  {
+   "layer": "layers/007.svg",
+   "piece": "cone"
+  },
+  {
+   "layer": "layers/008.svg",
+   "piece": "cone"
+  },
+  {
+   "clip": "M36 139A40 40 0 1 0 116 139A40 40 0 1 0 36 139Z",
+   "stack": [
+    {
+     "layer": "layers/009.svg",
+     "piece": "cone"
+    },
+    {
+     "layer": "layers/010.svg",
+     "piece": "cone"
+    }
+   ]
+  },
+  {
+   "layer": "layers/011.svg",
+   "piece": "cone"
+  },
+  {
+   "layer": "layers/012.svg",
+   "piece": "cone"
+  },
+  {
+   "layer": "layers/013.svg",
+   "piece": "scale"
+  },
+  {
+   "layer": "layers/014.svg",
+   "piece": "scale"
+  },
+  {
+   "layer": "layers/015.svg",
+   "piece": "scale"
+  },
+  {
+   "layer": "layers/016.svg",
+   "piece": "scale"
+  },
+  {
+   "layer": "layers/017.svg",
+   "piece": "scale"
+  },
+  {
+   "layer": "layers/018.svg",
+   "piece": "scale"
+  },
+  {
+   "layer": "layers/019.svg",
+   "piece": "scale"
+  },
+  {
+   "layer": "layers/020.svg",
+   "piece": "scale"
+  },
+  {
+   "layer": "layers/021.svg",
+   "piece": "scale"
+  },
+  {
+   "layer": "layers/022.svg",
+   "piece": "scale"
+  },
+  {
+   "layer": "layers/023.svg",
+   "piece": "hand"
+  },
+  {
+   "layer": "layers/024.svg",
+   "piece": "knob-tuning"
+  },
+  {
+   "layer": "layers/025.svg",
+   "piece": "knob-tuning"
+  },
+  {
+   "layer": "layers/026.svg",
+   "piece": "knob-tuning"
+  },
+  {
+   "layer": "layers/027.svg",
+   "piece": "knob-volume"
+  },
+  {
+   "layer": "layers/028.svg",
+   "piece": "knob-volume"
+  },
+  {
+   "layer": "layers/029.svg",
+   "piece": "knob-volume"
+  }
+ ],
+ "motion": [
+  {
+   "piece": "antenna",
+   "origin": [
+    154.0,
+    86.0
+   ],
+   "tracks": [
+    {
+     "kind": "rotate",
+     "from": [
+      14
+     ],
+     "at": 0,
+     "duration": 160,
+     "ease": "linear"
+    },
+    {
+     "kind": "rotate",
+     "from": [
+      -22
+     ],
+     "at": 160,
+     "duration": 170,
+     "ease": "linear"
+    },
+    {
+     "kind": "rotate",
+     "from": [
+      12
+     ],
+     "at": 330,
+     "duration": 170,
+     "ease": "linear"
+    },
+    {
+     "kind": "rotate",
+     "from": [
+      -4
+     ],
+     "at": 500,
+     "duration": 160,
+     "ease": "linear"
+    },
+    {
+     "kind": "opacity",
+     "from": [
+      1
+     ],
+     "at": 880,
+     "duration": 75,
+     "ease": "linear"
+    }
+   ]
+  },
+  {
+   "piece": "case",
+   "origin": [
+    118.0,
+    118.0
+   ],
+   "tracks": []
+  },
+  {
+   "piece": "cone",
+   "origin": [
+    76.0,
+    139.0
+   ],
+   "tracks": [
+    {
+     "kind": "scale",
+     "from": [
+      0.93,
+      0.93
+     ],
+     "at": 560,
+     "duration": 70,
+     "ease": "linear"
+    },
+    {
+     "kind": "scale",
+     "from": [
+      1.07,
+      1.07
+     ],
+     "at": 630,
+     "duration": 70,
+     "ease": "linear"
+    },
+    {
+     "kind": "scale",
+     "from": [
+      0.93,
+      0.93
+     ],
+     "at": 700,
+     "duration": 80,
+     "ease": "linear"
+    },
+    {
+     "kind": "scale",
+     "from": [
+      1.07,
+      1.07
+     ],
+     "at": 780,
+     "duration": 100,
+     "ease": "linear"
+    }
+   ]
+  },
+  {
+   "piece": "scale",
+   "origin": [
+    118.0,
+    118.0
+   ],
+   "tracks": []
+  },
+  {
+   "piece": "hand",
+   "origin": [
+    170.0,
+    123.0
+   ],
+   "tracks": [
+    {
+     "kind": "translate",
+     "from": [
+      -44.84,
+      0
+     ],
+     "at": 0,
+     "duration": 260,
+     "ease": "linear"
+    },
+    {
+     "kind": "translate",
+     "from": [
+      25.96,
+      0
+     ],
+     "at": 260,
+     "duration": 210,
+     "ease": "linear"
+    },
+    {
+     "kind": "translate",
+     "from": [
+      -9.44,
+      0
+     ],
+     "at": 470,
+     "duration": 170,
+     "ease": "out"
+    }
+   ]
+  },
+  {
+   "piece": "knob-tuning",
+   "origin": [
+    148.0,
+    172.0
+   ],
+   "tracks": [
+    {
+     "kind": "rotate",
+     "from": [
+      -270
+     ],
+     "at": 0,
+     "duration": 260,
+     "ease": "linear"
+    },
+    {
+     "kind": "rotate",
+     "from": [
+      150
+     ],
+     "at": 260,
+     "duration": 210,
+     "ease": "linear"
+    },
+    {
+     "kind": "rotate",
+     "from": [
+      -50
+     ],
+     "at": 470,
+     "duration": 170,
+     "ease": "out"
+    }
+   ]
+  },
+  {
+   "piece": "knob-volume",
+   "origin": [
+    118.0,
+    118.0
+   ],
+   "tracks": []
+  }
+ ]
+}

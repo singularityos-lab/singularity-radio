@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="236" height="236" viewBox="0 0 236 236" fill="none"><defs><linearGradient id="body_radio" x1="118" y1="76" x2="118" y2="202" gradientUnits="userSpaceOnUse">
+<stop offset="0%" stop-color="#ff8a4c" />
+<stop offset="55%" stop-color="#f05a2c" />
+<stop offset="100%" stop-color="#d23d1c" />
+</linearGradient>
+<filter id="shadow_radio" x="0" y="60" width="236" height="170" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#591405" flood-opacity="0.45" /></filter>
+</defs><rect x="14" y="76" width="208" height="124" rx="28" fill="url(#body_radio)" filter="url(#shadow_radio)" />
+</svg>

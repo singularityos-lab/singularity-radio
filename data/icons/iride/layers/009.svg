@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="236" height="236" viewBox="0 0 236 236" fill="none"><defs><pattern id="holes_radio" x="0" y="0" width="12" height="12" patternUnits="userSpaceOnUse">
+<circle cx="6" cy="6" r="2.6" fill="#120604" />
+</pattern>
+</defs><rect x="30" y="93" width="92" height="92" fill="url(#holes_radio)" fill-opacity="0.9" />
+</svg>

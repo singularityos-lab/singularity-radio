@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="236" height="236" viewBox="0 0 236 236" fill="none"><defs><radialGradient id="knob_radio" cx="0" cy="0" r="1" gradientUnits="objectBoundingBox">
+<stop offset="0%" stop-color="#fff4dc" />
+<stop offset="100%" stop-color="#d9bf8c" />
+</radialGradient>
+</defs><circle cx="184" cy="172" r="11" fill="url(#knob_radio)" />
+</svg>

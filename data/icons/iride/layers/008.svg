@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="236" height="236" viewBox="0 0 236 236" fill="none"><defs><radialGradient id="grille_radio" cx="72" cy="128" r="46" gradientUnits="userSpaceOnUse">
+<stop offset="0%" stop-color="#4a2219" />
+<stop offset="100%" stop-color="#2a100b" />
+</radialGradient>
+</defs><circle cx="76" cy="139" r="43" fill="url(#grille_radio)" />
+</svg>

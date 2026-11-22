@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="236" height="236" viewBox="0 0 236 236" fill="none"><defs><linearGradient id="dial_radio" x1="164" y1="98" x2="164" y2="150" gradientUnits="userSpaceOnUse">
+<stop offset="0%" stop-color="#fff8e8" />
+<stop offset="100%" stop-color="#f3dfb8" />
+</linearGradient>
+</defs><rect x="134" y="100" width="64" height="46" rx="8" fill="url(#dial_radio)" />
+</svg>
