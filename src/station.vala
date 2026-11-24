@@ -87,6 +87,24 @@ namespace Singularity.Apps.Radio {
             return o;
         }
 
+        public string to_text () {
+            var o = to_json ();
+            o.set_int_member ("lastcheckok", last_check_ok ? 1 : 0);
+            var node = new Json.Node (Json.NodeType.OBJECT);
+            node.set_object (o);
+            return Json.to_string (node, false);
+        }
+
+        public static Station? from_text (string text) {
+            try {
+                var node = Json.from_string (text);
+                if (node == null || node.get_node_type () != Json.NodeType.OBJECT) return null;
+                return from_json (node.get_object ());
+            } catch (Error e) {
+                return null;
+            }
+        }
+
         public static string str (Json.Object o, string member) {
             if (!o.has_member (member)) return "";
             var n = o.get_member (member);

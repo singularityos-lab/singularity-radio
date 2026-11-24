@@ -46,6 +46,7 @@ namespace Singularity.Apps.Radio {
         private Button back_bubble;
         private BubbleSwitcher search_switcher;
         private string search_mode = "name";
+        private string searched = "";
         private uint search_timer;
         private string local_code = "";
 
@@ -439,6 +440,103 @@ namespace Singularity.Apps.Radio {
                 state.save_to_file (state_path);
             } catch (Error e) {
             }
+        }
+
+        public Variant save_migration () {
+            var d = new VariantDict ();
+            d.insert_value ("view", save_view (view));
+            var back = new VariantBuilder (new VariantType ("av"));
+            foreach (var v in history) back.add ("v", save_view (v));
+            d.insert_value ("history", back.end ());
+            d.insert_value ("search-mode", new Variant.string (search_mode));
+            d.insert_value ("search", new Variant.string (search.text));
+            d.insert_value ("searched", new Variant.string (searched));
+            d.insert_value ("volume", new Variant.double (player.volume));
+            d.insert_value ("sidebar", new Variant.boolean (get_sidebar_visible ()));
+            return d.end ();
+        }
+
+        public void restore_migration (Variant data) {
+            var d = new VariantDict (data);
+            var mode = d.lookup_value ("search-mode", VariantType.STRING);
+            if (mode != null) search_mode = mode.get_string ();
+            var volume = d.lookup_value ("volume", VariantType.DOUBLE);
+            if (volume != null) player.volume = volume.get_double ();
+            var sidebar = d.lookup_value ("sidebar", VariantType.BOOLEAN);
+            if (sidebar != null) set_sidebar_visible (sidebar.get_boolean ());
+            history.clear ();
+            var back = d.lookup_value ("history", new VariantType ("av"));
+            if (back != null) {
+                for (size_t i = 0; i < back.n_children (); i++) {
+                    var v = load_view (back.get_child_value (i).get_variant ());
+                    if (v != null) history.add (v);
+                }
+            }
+            string text = (d.lookup_value ("search", VariantType.STRING) ?? new Variant.string ("")).get_string ();
+            searched = (d.lookup_value ("searched", VariantType.STRING) ?? new Variant.string ("")).get_string ();
+            if (search.text != text) search.text = text;
+            search_timer_cancel ();
+            var current = d.lookup_value ("view", VariantType.VARDICT);
+            var v = current != null ? load_view (current) : null;
+            show_view (v ?? make_root ("library"));
+        }
+
+        private static Variant save_view (View v) {
+            var d = new VariantDict ();
+            d.insert_value ("kind", new Variant.string (v.kind));
+            d.insert_value ("title", new Variant.string (v.title));
+            d.insert_value ("subtitle", new Variant.string (v.subtitle));
+            d.insert_value ("nav", new Variant.string (v.nav));
+            if (v.query != null) {
+                var q = v.query;
+                d.insert_value ("query", new Variant ("(ssssssbii)", q.name, q.tag, q.country, q.country_code, q.language, q.order, q.reverse, q.limit, q.offset));
+            }
+            if (v.station != null) d.insert_value ("station", new Variant.string (v.station.to_text ()));
+            if (v.results != null) {
+                string[] list = {};
+                foreach (var s in v.results) list += s.to_text ();
+                d.insert_value ("results", new Variant.strv (list));
+            }
+            d.insert_value ("more", new Variant.boolean (v.more));
+            d.insert_value ("scroll", new Variant.double (v.scroll));
+            return d.end ();
+        }
+
+        private static View? load_view (Variant data) {
+            var d = new VariantDict (data);
+            var v = new View ();
+            v.kind = (d.lookup_value ("kind", VariantType.STRING) ?? new Variant.string ("library")).get_string ();
+            v.title = (d.lookup_value ("title", VariantType.STRING) ?? new Variant.string ("")).get_string ();
+            v.subtitle = (d.lookup_value ("subtitle", VariantType.STRING) ?? new Variant.string ("")).get_string ();
+            v.nav = (d.lookup_value ("nav", VariantType.STRING) ?? new Variant.string ("library")).get_string ();
+            var q = d.lookup_value ("query", new VariantType ("(ssssssbii)"));
+            if (q != null) {
+                v.query = new Query ();
+                v.query.name = q.get_child_value (0).get_string ();
+                v.query.tag = q.get_child_value (1).get_string ();
+                v.query.country = q.get_child_value (2).get_string ();
+                v.query.country_code = q.get_child_value (3).get_string ();
+                v.query.language = q.get_child_value (4).get_string ();
+                v.query.order = q.get_child_value (5).get_string ();
+                v.query.reverse = q.get_child_value (6).get_boolean ();
+                v.query.limit = q.get_child_value (7).get_int32 ();
+                v.query.offset = q.get_child_value (8).get_int32 ();
+            }
+            var station = d.lookup_value ("station", VariantType.STRING);
+            if (station != null) v.station = Station.from_text (station.get_string ());
+            if (v.kind == "detail" && v.station == null) return null;
+            if ((v.kind == "stations" || v.kind == "search") && v.query == null) return null;
+            var results = d.lookup_value ("results", VariantType.STRING_ARRAY);
+            if (results != null) {
+                v.results = new Gee.ArrayList<Station> ();
+                foreach (string text in results.get_strv ()) {
+                    var s = Station.from_text (text);
+                    if (s != null) v.results.add (s);
+                }
+            }
+            v.more = (d.lookup_value ("more", VariantType.BOOLEAN) ?? new Variant.boolean (false)).get_boolean ();
+            v.scroll = (d.lookup_value ("scroll", VariantType.DOUBLE) ?? new Variant.double (0)).get_double ();
+            return v;
         }
 
         private View make_root (string id) {
@@ -1174,6 +1272,7 @@ namespace Singularity.Apps.Radio {
 
         private void schedule_search () {
             search_timer_cancel ();
+            if (search.text.strip () == searched) return;
             search_timer = Timeout.add (450, () => {
                 search_timer = 0;
                 run_search ();
@@ -1184,9 +1283,11 @@ namespace Singularity.Apps.Radio {
         private void run_search () {
             string text = search.text.strip ();
             if (text.char_count () < 2) {
+                searched = "";
                 if (text == "" && view != null && view.kind == "search") go_back ();
                 return;
             }
+            searched = text;
             var v = new View ();
             v.kind = "search";
             v.nav = "search";

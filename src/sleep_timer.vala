@@ -17,6 +17,8 @@ namespace Singularity.Apps.Radio {
 
         private int64 deadline;
         private int64 song_end = -1;
+        private int64 wall_deadline;
+        private int64 wall_song_end = -1;
         private string song = "";
         private uint tick_id;
         private bool driven;
@@ -37,7 +39,9 @@ namespace Singularity.Apps.Radio {
             stop_ticking ();
             mode = SleepMode.MINUTES;
             deadline = at + (int64) minutes.clamp (1, 24 * 60) * 60 * TimeSpan.SECOND;
+            wall_deadline = get_real_time () + deadline - now ();
             song_end = -1;
+            wall_song_end = -1;
             level = 1.0;
             start_ticking ();
             changed ();
@@ -49,6 +53,7 @@ namespace Singularity.Apps.Radio {
             mode = SleepMode.END_OF_SONG;
             song = title;
             song_end = -1;
+            wall_song_end = -1;
             level = 1.0;
             start_ticking ();
             changed ();
@@ -59,6 +64,7 @@ namespace Singularity.Apps.Radio {
             if (mode != SleepMode.END_OF_SONG || song_end >= 0 || title == song) return;
             if (at < 0) at = now ();
             song_end = at;
+            wall_song_end = get_real_time () + song_end - now ();
             changed ();
         }
 
@@ -68,6 +74,32 @@ namespace Singularity.Apps.Radio {
             mode = SleepMode.OFF;
             level = 1.0;
             song_end = -1;
+            changed ();
+        }
+
+        public Variant save_state () {
+            return new Variant ("(isxx)", (int) mode, song, wall_deadline, wall_song_end);
+        }
+
+        public void restore_state (Variant state) {
+            int saved_mode;
+            string saved_song;
+            int64 saved_deadline, saved_song_end;
+            state.get ("(isxx)", out saved_mode, out saved_song, out saved_deadline, out saved_song_end);
+            if ((SleepMode) saved_mode == SleepMode.OFF) {
+                cancel ();
+                return;
+            }
+            stop_ticking ();
+            mode = (SleepMode) saved_mode;
+            song = saved_song;
+            int64 offset = now () - get_real_time ();
+            wall_deadline = saved_deadline;
+            deadline = saved_deadline + offset;
+            wall_song_end = saved_song_end;
+            song_end = saved_song_end >= 0 ? saved_song_end + offset : -1;
+            level = 1.0;
+            start_ticking ();
             changed ();
         }
 

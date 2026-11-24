@@ -2,7 +2,7 @@ using Gtk;
 
 namespace Singularity.Apps.Radio {
 
-    public class RadioApp : Singularity.Application {
+    public class RadioApp : Singularity.Application, Singularity.Migration.Migratable {
         public Library library;
         public Directory directory;
         public Favicons favicons;
@@ -379,6 +379,64 @@ namespace Singularity.Apps.Radio {
             player.shutdown ();
             mpris.stop ();
             base.shutdown ();
+        }
+
+        public Variant save_model () {
+            var d = new VariantDict ();
+            d.insert_value ("station", new Variant.string (player.station != null ? player.station.to_text () : ""));
+            d.insert_value ("state", new Variant.int32 ((int) player.state));
+            d.insert_value ("failure", new Variant.string (player.failure));
+            d.insert_value ("muted", new Variant.boolean (player.muted));
+            d.insert_value ("sleep", sleep.save_state ());
+            return d.end ();
+        }
+
+        public async void restore_model (Variant model) throws Error {
+            var d = new VariantDict (model);
+            var muted = d.lookup_value ("muted", VariantType.BOOLEAN);
+            if (muted != null) player.muted = muted.get_boolean ();
+            string text = (d.lookup_value ("station", VariantType.STRING) ?? new Variant.string ("")).get_string ();
+            var s = text != "" ? Station.from_text (text) : null;
+            var state = (PlayState) (d.lookup_value ("state", VariantType.INT32) ?? new Variant.int32 (0)).get_int32 ();
+            bool same = s != null && player.station != null && player.station.key () == s.key ();
+            if (s == null) {
+                if (player.station != null) player.stop ();
+            } else if (state == PlayState.FAILED) {
+                string failure = (d.lookup_value ("failure", VariantType.STRING) ?? new Variant.string ("")).get_string ();
+                if (!same || player.state != PlayState.FAILED) {
+                    player.connecting (s);
+                    player.fail (failure);
+                }
+            } else if (state == PlayState.PAUSED || state == PlayState.STOPPED) {
+                if (!same) {
+                    if (player.station != null) player.stop ();
+                    player.cue (s);
+                } else if (player.state != PlayState.PAUSED) {
+                    player.pause ();
+                }
+            } else if (!same || !player.is_active ()) {
+                play_station (s);
+            }
+            var timer = d.lookup_value ("sleep", new VariantType ("(isxx)"));
+            if (timer != null) sleep.restore_state (timer);
+        }
+
+        public string window_kind (Gtk.Window w) {
+            return (w is RadioWindow) ? "radio" : "";
+        }
+
+        public Variant save_window (Gtk.Window w) {
+            return ((RadioWindow) w).save_migration ();
+        }
+
+        public async Gtk.Window? rebuild_window (string kind, Variant data) throws Error {
+            if (kind != "radio") return null;
+            foreach (var old in get_windows ().copy ()) {
+                if (old is RadioWindow) old.destroy ();
+            }
+            var w = new RadioWindow (this);
+            w.restore_migration (data);
+            return w;
         }
 
         public override void activate () {
