@@ -2,7 +2,7 @@ using Gtk;
 
 namespace Singularity.Apps.Radio {
 
-    public class RadioApp : Singularity.Application, Singularity.Migration.Migratable {
+    public class RadioApp : Singularity.Application, Singularity.Migration.Migratable, Singularity.Startup.Bootable {
         public Library library;
         public Directory directory;
         public Favicons favicons;
@@ -175,7 +175,7 @@ namespace Singularity.Apps.Radio {
             add_action (settings_action);
             var play_station = new SimpleAction ("play-station", VariantType.STRING);
             play_station.activate.connect ((param) => {
-                activate ();
+                show_window ();
                 var w = get_active_window () as RadioWindow;
                 if (w != null) w.play_key (param.get_string ());
             });
@@ -190,7 +190,7 @@ namespace Singularity.Apps.Radio {
             play_last.activate.connect (() => {
                 if (library.recent.size > 0) play_in_background (library.recent[0]);
                 else if (library.favorites.size > 0) play_in_background (library.favorites[0]);
-                else activate ();
+                else show_window ();
             });
             add_action (play_last);
             about_name = _("Radio");
@@ -228,7 +228,7 @@ namespace Singularity.Apps.Radio {
             set_accels_for_action ("win.mute", { "<Control>m" });
 
             mpris.root.quit_requested.connect (() => quit_all ());
-            mpris.root.raise_requested.connect (() => activate ());
+            mpris.root.raise_requested.connect (() => show_window ());
         }
 
         public bool record_enabled () {
@@ -439,7 +439,30 @@ namespace Singularity.Apps.Radio {
             return w;
         }
 
-        public override void activate () {
+        public Singularity.Startup.Plan build_plan (Singularity.Startup.Request request) {
+            var plan = new Singularity.Startup.Plan ();
+            plan.version = "radio-1";
+            if (request.kind == Singularity.Startup.RequestKind.SERVICE) {
+                plan.main ("ready", Singularity.Startup.Category.PREPARE, (c) => {})
+                    .reaches (Singularity.Startup.Milestone.SHELL_READY)
+                    .reaches (Singularity.Startup.Milestone.CONTENT_READY)
+                    .reaches (Singularity.Startup.Milestone.INTERACTIVE);
+                return plan;
+            }
+            plan.main ("window", Singularity.Startup.Category.SHELL, (c) => {
+                show_window ();
+                c.window = get_active_window ();
+            }).reaches (Singularity.Startup.Milestone.SHELL_READY)
+              .reaches (Singularity.Startup.Milestone.CONTENT_READY)
+              .reaches (Singularity.Startup.Milestone.INTERACTIVE);
+            return plan;
+        }
+
+        public void handle_request (Singularity.Startup.Request request) {
+            show_window ();
+        }
+
+        private void show_window () {
             if (play_last_pending) {
                 play_last_pending = false;
                 activate_action ("play-last", null);
