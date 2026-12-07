@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Singularity;
 
@@ -22,7 +22,7 @@ namespace SingularityRadioWidget {
         }
         private WidgetSize[] _sizes;
 
-        public Gtk.Widget create_instance (string instance_id, WidgetSize size, Variant? config) {
+        public Sit.Widget create_instance (string instance_id, WidgetSize size, Variant? config) {
             return new FavoritesInstance (size);
         }
     }
@@ -33,11 +33,11 @@ namespace SingularityRadioWidget {
         public string favicon = "";
     }
 
-    public class FavoritesInstance : Gtk.Box {
+    public class FavoritesInstance : Sit.Box {
         private int logo;
         private bool compact;
-        private Gtk.Grid grid;
-        private Gtk.Label empty;
+        private Sit.Grid grid;
+        private Sit.Label empty;
         private FileMonitor? monitor;
         private string path;
         private int columns;
@@ -53,14 +53,14 @@ namespace SingularityRadioWidget {
             compact = size.h < 2;
             logo = compact ? 40 : 52;
 
-            var header = new Gtk.Label (_("Favorite Stations"));
+            var header = new Sit.Label (_("Favorite Stations"));
             header.add_css_class ("heading");
             header.halign = Align.START;
             header.margin_start = 14;
             header.margin_top = 10;
             append (header);
 
-            grid = new Gtk.Grid ();
+            grid = new Sit.Grid ();
             grid.column_homogeneous = true;
             grid.row_homogeneous = true;
             grid.column_spacing = 6;
@@ -72,7 +72,7 @@ namespace SingularityRadioWidget {
             grid.vexpand = true;
             append (grid);
 
-            empty = new Gtk.Label (_("Mark stations as favorites in Radio to play them from here."));
+            empty = new Sit.Label (_("Mark stations as favorites in Radio to play them from here."));
             empty.add_css_class ("dim-label");
             empty.wrap = true;
             empty.justify = Justification.CENTER;
@@ -134,16 +134,16 @@ namespace SingularityRadioWidget {
             }
         }
 
-        private Gtk.Widget make_tile (Favorite f) {
-            var button = new Gtk.Button ();
+        private Sit.Widget make_tile (Favorite f) {
+            var button = new Sit.Button ();
             button.add_css_class ("flat");
             button.add_css_class ("overview-widget-tile");
             button.tooltip_text = _("Play %s").printf (f.name);
-            var box = new Gtk.Box (Orientation.VERTICAL, 4);
+            var box = new Sit.Box (Orientation.VERTICAL, 4);
             box.valign = Align.CENTER;
             box.append (make_logo (f));
             if (!compact) {
-                var name = new Gtk.Label (f.name);
+                var name = new Sit.Label (f.name);
                 name.ellipsize = Pango.EllipsizeMode.END;
                 name.max_width_chars = 10;
                 name.add_css_class ("caption");
@@ -155,8 +155,8 @@ namespace SingularityRadioWidget {
             return button;
         }
 
-        private Gtk.Widget make_logo (Favorite f) {
-            var image = new Gtk.Image ();
+        private Sit.Widget make_logo (Favorite f) {
+            var image = new Sit.Image ();
             image.pixel_size = logo;
             image.icon_name = "dev.sinty.radio";
             if (f.favicon != "") {

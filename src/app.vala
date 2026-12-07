@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 
 namespace Singularity.Apps.Radio {
 
@@ -421,15 +421,15 @@ namespace Singularity.Apps.Radio {
             if (timer != null) sleep.restore_state (timer);
         }
 
-        public string window_kind (Gtk.Window w) {
+        public string window_kind (Sit.Window w) {
             return (w is RadioWindow) ? "radio" : "";
         }
 
-        public Variant save_window (Gtk.Window w) {
+        public Variant save_window (Sit.Window w) {
             return ((RadioWindow) w).save_migration ();
         }
 
-        public async Gtk.Window? rebuild_window (string kind, Variant data) throws Error {
+        public async Sit.Window? rebuild_window (string kind, Variant data) throws Error {
             if (kind != "radio") return null;
             foreach (var old in get_windows ().copy ()) {
                 if (old is RadioWindow) old.destroy ();

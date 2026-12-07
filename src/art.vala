@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 
 namespace Singularity.Apps.Radio {
 
@@ -210,7 +210,7 @@ namespace Singularity.Apps.Radio {
             mb = nb = -1;
         }
 
-        public override void snapshot (Gtk.Snapshot snap) {
+        public override void snapshot (Sit.Snapshot snap) {
             float w = get_width (), h = get_height ();
             float s = float.min (w, h);
             var rect = Graphene.Rect ().init ((w - s) / 2, (h - s) / 2, s, s);
