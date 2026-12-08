@@ -224,7 +224,7 @@ namespace Singularity.Apps.Radio {
             var wp = new WelcomePage ();
             wp.app_icon_name = "dev.sinty.radio";
             wp.title = _("Radio");
-            wp.subtitle = _("Listen to thousands of stations from around the world. The stations you add are kept in your library.");
+            wp.subtitle = _("Thousands of stations from around the world.");
             wp.add_action ("network-workgroup", _("Browse Stations"), _("Popular stations, genres and countries"), () => navigate_root ("popular"));
             wp.add_action ("audio-x-generic", _("Add Custom Station"), _("Listen to a stream by its address"), () => edit_custom (null));
             return wp;
@@ -410,7 +410,7 @@ namespace Singularity.Apps.Radio {
         }
 
         private void on_library_changed () {
-            if (library.error != "") show_error (_("The Library Could Not Be Saved"), library.error);
+            if (library.error != "") show_error (_("Can't Save the Library"), library.error);
             sync_player ();
             if (view != null && (view.kind == "library" || view.kind == "recent")) {
                 view.scroll = scroll.vadjustment.value;
@@ -928,7 +928,7 @@ namespace Singularity.Apps.Radio {
             }
             page.append (header (_("Recently Played"), "", clear));
             if (library.recent.size == 0) {
-                page.append (nothing_yet (_("Nothing Played Yet"), _("The stations you listen to appear here.")));
+                page.append (nothing_yet (_("Nothing Played Yet"), _("No recent stations.")));
                 return;
             }
             page.append (station_list (library.recent));
@@ -937,7 +937,7 @@ namespace Singularity.Apps.Radio {
 
         private void confirm_clear_recent () {
             var dlg = new ConfirmDialog (app, _("Clear Recently Played?"), "edit-clear-all-symbolic",
-                _("The list of stations you listened to is emptied. Your library is kept."), _("Clear"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
+                _("Clears recent stations. The library stays."), _("Clear"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = this;
             dlg.modal = true;
             dlg.response.connect ((r) => {
@@ -983,7 +983,7 @@ namespace Singularity.Apps.Radio {
 
         private void show_results (View v) {
             if (v.results.size == 0) {
-                string desc = v.kind == "search" ? _("Try another name, or search by genre, country or language.") : _("There are no stations here right now.");
+                string desc = v.kind == "search" ? _("Search by name, genre, country or language.") : _("No stations.");
                 page.append (status (_("No Stations Found"), desc, _("Browse Stations"), () => navigate_root ("popular")));
                 return;
             }
@@ -1059,7 +1059,7 @@ namespace Singularity.Apps.Radio {
                 try {
                     var list = directory.facets.end (res);
                     facet_cache[kind] = list;
-                    if (list.size == 0) page.append (status (_("Nothing Found"), _("The station directory has no entries here right now."), _("Browse Stations"), () => navigate_root ("popular")));
+                    if (list.size == 0) page.append (status (_("Nothing Found"), _("No stations listed."), _("Browse Stations"), () => navigate_root ("popular")));
                     else page.append (facet_flow (kind, list));
                 } catch (Error e) {
                     show_load_error (e);
@@ -1249,7 +1249,7 @@ namespace Singularity.Apps.Radio {
             group.add_row (stream);
             page.append (group);
             if (!s.last_check_ok) {
-                var warn = new Label (_("The station directory could not reach this stream at its last check. It may not play."));
+                var warn = new Label (_("The station directory failed to reach this stream at its last check."));
                 warn.add_css_class ("dim-label");
                 warn.wrap = true;
                 warn.xalign = 0;
@@ -1335,7 +1335,7 @@ namespace Singularity.Apps.Radio {
         private void edit_custom (Station? existing) {
             bool is_new = existing == null;
             var dlg = new ConfirmDialog (app, is_new ? _("Add Custom Station") : _("Edit Station"), null,
-                is_new ? _("Listen to any internet radio stream by its address. The station is added to your library.") : null,
+                is_new ? _("Adds an internet radio stream to your library.") : null,
                 is_new ? _("Add") : _("Save"), ConfirmDialog.ActionStyle.SUGGESTED);
             dlg.transient_for = this;
             dlg.modal = true;
@@ -1369,7 +1369,7 @@ namespace Singularity.Apps.Radio {
                 if (u == "") hint.label = _("For example https://stream.example.org/live.mp3 or a .pls or .m3u playlist.");
                 else if (!ok && dup != null) hint.label = _("This stream is already in your library.");
                 else if (!ok) hint.label = _("Enter an address that starts with http:// or https://.");
-                else hint.label = Parse.is_playlist_url (u) ? _("The playlist is opened when you play the station.") : "";
+                else hint.label = Parse.is_playlist_url (u) ? _("The playlist loads at playback.") : "";
                 hint.visible = hint.label != "";
             };
             addr.entry_changed.connect (() => validate ());
@@ -1416,7 +1416,7 @@ namespace Singularity.Apps.Radio {
         public void play_key (string key) {
             var s = library.find (key) ?? alarms.station (key);
             if (s == null) {
-                show_error (_("The Station Is Not Available"), _("The station chosen for this alarm is no longer in your library."));
+                show_error (_("Station Unavailable"), _("This alarm's station was removed from the library."));
                 return;
             }
             player.muted = false;
@@ -1509,10 +1509,10 @@ namespace Singularity.Apps.Radio {
                 clear.add_css_class ("pill");
                 clear.clicked.connect (() => confirm_clear_history ());
             }
-            string sub = app.record_enabled () ? _("Songs announced by the stations you listened to") : _("Songs are not being remembered. Turn this on in Settings.");
+            string sub = app.record_enabled () ? _("Songs announced by the stations you listened to") : _("Song history is off. Turn it on in Settings.");
             page.append (header (_("History"), sub, clear));
             if (songs.entries.size == 0) {
-                page.append (nothing_yet (_("No Songs Yet"), _("The titles that stations announce while you listen appear here.")));
+                page.append (nothing_yet (_("No Songs Yet"), ""));
                 return;
             }
             PreferencesGroup? group = null;
@@ -1570,7 +1570,7 @@ namespace Singularity.Apps.Radio {
 
         private void confirm_clear_history () {
             var dlg = new ConfirmDialog (app, _("Clear History?"), "edit-clear-all-symbolic",
-                _("Every song title in the history is removed. This cannot be undone."), _("Clear"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
+                _("Permanently clears the song history."), _("Clear"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = this;
             dlg.modal = true;
             dlg.response.connect ((r) => {
@@ -1584,7 +1584,7 @@ namespace Singularity.Apps.Radio {
             wp.is_section = true;
             wp.app_icon_name = "dev.sinty.radio";
             wp.title = _("Radio Alarms");
-            wp.subtitle = _("Wake up to your favorite station. Alarms ring through Clock, even when Radio is closed.");
+            wp.subtitle = _("Wake up to a station. Alarms ring through Clock, also with Radio closed.");
             wp.add_action ("dev.sinty.clock", _("New Radio Alarm"), _("Choose a station, a time and the days"), () => edit_alarm (null));
             return wp;
         }
@@ -1592,7 +1592,7 @@ namespace Singularity.Apps.Radio {
         private void render_alarms () {
             if (!alarms.available) {
                 page.append (header (_("Alarms"), ""));
-                page.append (status (_("Alarms Need Clock"), _("Radio alarms ring through the Clock app. Install Clock to wake up to a station.")));
+                page.append (status (_("Alarms Need Clock"), _("Radio alarms require Clock.")));
                 return;
             }
             var add = new Button.with_label (_("New Alarm"));
@@ -1600,7 +1600,7 @@ namespace Singularity.Apps.Radio {
             add.add_css_class ("suggested-action");
             add.clicked.connect (() => edit_alarm (null));
             page.append (header (_("Alarms"), _("Alarms ring through Clock, where you can also see them"), add));
-            var group = new PreferencesGroup (_("Wake-Up Stations"), _("Radio opens and plays the station when the alarm rings. If Radio cannot be started, Clock rings instead."));
+            var group = new PreferencesGroup (_("Wake-Up Stations"), _("The alarm opens Radio on the station. If Radio fails to start, Clock rings."));
             var now = new DateTime.now_local ();
             foreach (var a in alarms.alarms ()) group.add_row (alarm_row (a, now));
             page.append (group);
@@ -1657,7 +1657,7 @@ namespace Singularity.Apps.Radio {
 
         private void edit_alarm (RadioAlarm? existing) {
             if (!alarms.available) {
-                show_error (_("Alarms Need Clock"), _("Radio alarms ring through the Clock app. Install Clock to wake up to a station."));
+                show_error (_("Alarms Need Clock"), _("Radio alarms require Clock."));
                 return;
             }
             var choices = new Gee.ArrayList<Station> ();
@@ -1686,7 +1686,7 @@ namespace Singularity.Apps.Radio {
             picker.margin_bottom = 8;
             dlg.custom_area.append (picker);
 
-            var group = new PreferencesGroup (_("Alarm"), choices.size == 0 ? _("Add a station to your library first, then choose it for the alarm.") : _("The alarm is added to Clock, which starts Radio with this station."));
+            var group = new PreferencesGroup (_("Alarm"), choices.size == 0 ? _("No stations in the library.") : _("Clock starts Radio on this station."));
             var station_options = new Gee.ArrayList<Singularity.Core.AppSettingOption> ();
             foreach (var s in choices) {
                 var o = new Singularity.Core.AppSettingOption ();
@@ -1765,7 +1765,7 @@ namespace Singularity.Apps.Radio {
                 a.days = days & RadioAlarm.EVERY_DAY;
                 a.enabled = true;
                 alarms.save (a, pick);
-                if (alarms.error != "") show_error (_("The Alarm Was Saved, but Clock Did Not Start"), alarms.error);
+                if (alarms.error != "") show_error (_("Alarm Saved, but Clock Failed to Start"), alarms.error);
                 navigate_root ("alarms");
             });
             dlg.present ();

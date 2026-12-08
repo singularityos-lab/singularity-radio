@@ -142,24 +142,24 @@ namespace Singularity.Apps.Radio {
         }
 
         public async Json.Node get_json (string path, Cancellable? cancel = null) throws Error {
-            if (!online ()) throw new DirectoryError.OFFLINE (_("You are offline. Connect to the internet to find stations."));
+            if (!online ()) throw new DirectoryError.OFFLINE (_("Offline."));
             yield ensure_servers ();
             Error? last = null;
             int attempts = int.min (servers.length, 3);
             for (int i = 0; i < attempts; i++) {
                 string host = servers[current % servers.length];
                 var msg = new Soup.Message ("GET", "https://%s%s".printf (host, path));
-                if (msg == null) throw new DirectoryError.BAD_ANSWER (_("The search could not be sent."));
+                if (msg == null) throw new DirectoryError.BAD_ANSWER (_("Couldn't send the search."));
                 try {
                     var bytes = yield session.send_and_read_async (msg, Priority.DEFAULT, cancel);
                     if (msg.status_code == 200) {
                         var parser = new Json.Parser ();
                         parser.load_from_data ((string) bytes.get_data (), (ssize_t) bytes.get_size ());
                         var root = parser.get_root ();
-                        if (root == null) throw new DirectoryError.BAD_ANSWER (_("The station directory sent an empty answer."));
+                        if (root == null) throw new DirectoryError.BAD_ANSWER (_("The station directory returned nothing."));
                         return root;
                     }
-                    last = new DirectoryError.UNAVAILABLE (_("The station directory answered with an error (HTTP %u).").printf (msg.status_code));
+                    last = new DirectoryError.UNAVAILABLE (_("Station directory error (HTTP %u).").printf (msg.status_code));
                 } catch (IOError.CANCELLED e) {
                     throw e;
                 } catch (Error e) {
@@ -168,7 +168,7 @@ namespace Singularity.Apps.Radio {
                 current++;
             }
             if (last is DirectoryError) throw last;
-            throw new DirectoryError.UNAVAILABLE (_("The station directory cannot be reached. %s").printf (last != null ? last.message : ""));
+            throw new DirectoryError.UNAVAILABLE (_("Station directory unreachable. %s").printf (last != null ? last.message : ""));
         }
 
         public async Gee.List<Station> search (Query q, Cancellable? cancel = null) throws Error {
@@ -210,13 +210,13 @@ namespace Singularity.Apps.Radio {
             var msg = new Soup.Message ("GET", url);
             if (msg == null) throw new DirectoryError.BAD_ANSWER (_("This is not a valid address."));
             var bytes = yield read_bounded (session, msg, 1024 * 1024, Priority.DEFAULT, cancel);
-            if (msg.status_code != 200) throw new DirectoryError.UNAVAILABLE (_("The playlist could not be loaded (HTTP %u).").printf (msg.status_code));
+            if (msg.status_code != 200) throw new DirectoryError.UNAVAILABLE (_("Can't load the playlist (HTTP %u).").printf (msg.status_code));
             size_t n = size_t.min (bytes.get_size (), 256 * 1024);
             var sb = new StringBuilder.sized (n + 1);
             sb.append_len ((string) bytes.get_data (), (ssize_t) n);
             string text = sb.str;
             string? found = Parse.playlist (text.validate () ? text : text.make_valid ());
-            if (found == null) throw new DirectoryError.BAD_ANSWER (_("The playlist does not contain a stream."));
+            if (found == null) throw new DirectoryError.BAD_ANSWER (_("The playlist has no stream."));
             return found;
         }
     }

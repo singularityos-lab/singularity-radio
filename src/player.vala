@@ -83,7 +83,7 @@ namespace Singularity.Apps.Radio {
         public void play (Station s, string uri) {
             if (playbin == null) {
                 station = s;
-                fail (_("Audio playback is not available. The GStreamer playbin element is missing."));
+                fail (_("No audio playback: the GStreamer playbin element is missing."));
                 return;
             }
             serial++;
@@ -103,7 +103,7 @@ namespace Singularity.Apps.Radio {
             metadata_changed ();
             var ret = playbin.set_state (Gst.State.PLAYING);
             if (ret == Gst.StateChangeReturn.FAILURE) {
-                fail (_("The stream could not be opened."));
+                fail (_("Couldn't open the stream."));
                 return;
             }
             watch_stall ();
@@ -191,7 +191,7 @@ namespace Singularity.Apps.Radio {
                 }
                 if (idle_ticks >= 20) {
                     stall_id = 0;
-                    fail (_("The station is not answering. It may be offline or overloaded."));
+                    fail (_("The station is not responding. It may be offline or overloaded."));
                     return Source.REMOVE;
                 }
                 return Source.CONTINUE;
@@ -207,7 +207,7 @@ namespace Singularity.Apps.Radio {
             if (err is Gst.ResourceError) {
                 int c = err.code;
                 if (c == Gst.ResourceError.NOT_FOUND) return _("The stream address was not found. The station may have moved.");
-                if (c == Gst.ResourceError.OPEN_READ || c == Gst.ResourceError.READ) return _("The stream could not be read. The station may be offline.");
+                if (c == Gst.ResourceError.OPEN_READ || c == Gst.ResourceError.READ) return _("Can't read the stream. The station may be offline.");
                 if (c == Gst.ResourceError.NOT_AUTHORIZED) return _("The station refused the connection.");
                 if (c == Gst.ResourceError.BUSY) return _("The station is busy. Try again later.");
             }
@@ -215,7 +215,7 @@ namespace Singularity.Apps.Radio {
                 int c = err.code;
                 if (c == Gst.StreamError.TYPE_NOT_FOUND) return _("The station sent no playable audio. It may be offline, or its format is not supported.");
                 if (c == Gst.StreamError.CODEC_NOT_FOUND || c == Gst.StreamError.WRONG_TYPE) return _("The stream format is not supported. A GStreamer plugin may be missing.");
-                if (c == Gst.StreamError.DECODE || c == Gst.StreamError.DEMUX) return _("The stream is damaged and cannot be played.");
+                if (c == Gst.StreamError.DECODE || c == Gst.StreamError.DEMUX) return _("The stream is damaged.");
             }
             if (err is Gst.CoreError && err.code == Gst.CoreError.MISSING_PLUGIN) return _("The stream format is not supported. A GStreamer plugin may be missing.");
             return err.message;
