@@ -195,7 +195,7 @@ namespace Singularity.Apps.Radio {
             add_action (play_last);
             about_name = _("Radio");
             about_version = "0.1.0";
-            about_description = _("Listen to internet radio stations from around the world.");
+            about_description = _("Internet radio from around the world.");
             about_website = "https://github.com/singularityos-lab/singularity-desktop";
             about_license = _("GNU General Public License, version 3 only");
             about_credits = _("Station directory by radio-browser.info");
@@ -243,7 +243,7 @@ namespace Singularity.Apps.Radio {
             library.played (s);
             if (!Directory.online ()) {
                 player.connecting (s);
-                player.fail (_("You are offline. Connect to the internet to listen."));
+                player.fail (_("Offline."));
                 return;
             }
             directory.count_click (s);

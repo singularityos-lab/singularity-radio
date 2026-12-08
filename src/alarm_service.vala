@@ -87,7 +87,7 @@ namespace Singularity.Apps.Radio {
         public bool wake_clock () {
             string? program = clock_executable ();
             if (program == null) {
-                error = _("Clock is not installed, so the alarm cannot ring.");
+                error = _("The alarm needs Clock, which is not installed.");
                 return false;
             }
             try {
