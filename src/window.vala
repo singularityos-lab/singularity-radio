@@ -81,7 +81,7 @@ namespace Singularity.Apps.Radio {
             set_default_size (1080, 740);
             set_title (_("Radio"));
             local_code = locale_country ();
-            state_path = Path.build_filename (Environment.get_user_config_dir (), "singularity", "radio.ini");
+            state_path = GLib.Path.build_filename (Environment.get_user_config_dir (), "singularity", "radio.ini");
             try {
                 state.load_from_file (state_path, KeyFileFlags.NONE);
             } catch (Error e) {
@@ -240,7 +240,7 @@ namespace Singularity.Apps.Radio {
                 if (player.station != null) open_detail (player.station);
             });
             bar_art.add_controller (art_click);
-            bar_art.cursor = new Gdk.Cursor.from_name ("pointer", null);
+            bar_art.cursor = new Sit.Cursor.from_name ("pointer", null);
             bar.append (bar_art);
 
             var texts = new Box (Orientation.VERTICAL, 2);
@@ -435,7 +435,7 @@ namespace Singularity.Apps.Radio {
             string root = view != null ? view.nav : "library";
             if (root == "search" || root == "") root = "library";
             state.set_string ("View", "page", root);
-            DirUtils.create_with_parents (Path.get_dirname (state_path), 0700);
+            DirUtils.create_with_parents (GLib.Path.get_dirname (state_path), 0700);
             try {
                 state.save_to_file (state_path);
             } catch (Error e) {
@@ -1889,20 +1889,20 @@ namespace Singularity.Apps.Radio {
             var keys = new EventControllerKey ();
             keys.key_pressed.connect ((keyval, code, st) => {
                 switch (keyval) {
-                    case Gdk.Key.AudioPlay:
-                    case Gdk.Key.AudioPause:
+                    case Sit.Key.AudioPlay:
+                    case Sit.Key.AudioPause:
                         toggle_play ();
                         return true;
-                    case Gdk.Key.AudioStop:
+                    case Sit.Key.AudioStop:
                         player.stop ();
                         return true;
-                    case Gdk.Key.AudioNext:
+                    case Sit.Key.AudioNext:
                         step_station (1);
                         return true;
-                    case Gdk.Key.AudioPrev:
+                    case Sit.Key.AudioPrev:
                         step_station (-1);
                         return true;
-                    case Gdk.Key.Escape:
+                    case Sit.Key.Escape:
                         if (search.text != "") {
                             search.clear ();
                             return true;
@@ -1912,8 +1912,8 @@ namespace Singularity.Apps.Radio {
                             return true;
                         }
                         return false;
-                    case Gdk.Key.BackSpace:
-                        if ((st & Gdk.ModifierType.ALT_MASK) != 0 && history.size > 0) {
+                    case Sit.Key.BackSpace:
+                        if ((st & Sit.ModifierType.ALT_MASK) != 0 && history.size > 0) {
                             go_back ();
                             return true;
                         }

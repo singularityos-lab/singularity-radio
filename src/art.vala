@@ -10,7 +10,7 @@ namespace Singularity.Apps.Radio {
 
         private Soup.Session session;
         private string dir;
-        private Gee.HashMap<string, Gdk.Texture> memory = new Gee.HashMap<string, Gdk.Texture> ();
+        private Gee.HashMap<string, Sit.Texture> memory = new Gee.HashMap<string, Sit.Texture> ();
         private Gee.HashSet<string> failed = new Gee.HashSet<string> ();
         private Gee.HashMap<string, Gee.ArrayList<SourceFuncWrapper>> waiting = new Gee.HashMap<string, Gee.ArrayList<SourceFuncWrapper>> ();
         private int running;
@@ -26,12 +26,12 @@ namespace Singularity.Apps.Radio {
 
         public Favicons (Soup.Session session) {
             this.session = session;
-            dir = Path.build_filename (Environment.get_user_cache_dir (), "singularity-radio", "favicons");
+            dir = GLib.Path.build_filename (Environment.get_user_cache_dir (), "singularity-radio", "favicons");
             DirUtils.create_with_parents (dir, 0700);
         }
 
         public string path_for (string url) {
-            return Path.build_filename (dir, Checksum.compute_for_string (ChecksumType.SHA256, url.strip ()));
+            return GLib.Path.build_filename (dir, Checksum.compute_for_string (ChecksumType.SHA256, url.strip ()));
         }
 
         public string? cached_file (string url) {
@@ -45,11 +45,11 @@ namespace Singularity.Apps.Radio {
             }
         }
 
-        public Gdk.Texture? peek (string url) {
+        public Sit.Texture? peek (string url) {
             return memory[url.strip ()];
         }
 
-        private static Gdk.Texture? decode (uint8[] data) {
+        private static Sit.Texture? decode (uint8[] data) {
             try {
                 var loader = new Gdk.PixbufLoader ();
                 loader.size_prepared.connect ((w, h) => {
@@ -61,8 +61,8 @@ namespace Singularity.Apps.Radio {
                 var pb = loader.get_pixbuf ();
                 if (pb == null || pb.width < 8 || pb.height < 8) return null;
                 if (pb.n_channels < 3 || pb.bits_per_sample != 8) return null;
-                var fmt = pb.has_alpha ? Gdk.MemoryFormat.R8G8B8A8 : Gdk.MemoryFormat.R8G8B8;
-                return new Gdk.MemoryTexture (pb.width, pb.height, fmt, pb.read_pixel_bytes (), pb.rowstride);
+                var fmt = pb.has_alpha ? Sit.MemoryFormat.R8G8B8A8 : Sit.MemoryFormat.R8G8B8;
+                return new Sit.MemoryTexture (pb.width, pb.height, fmt, pb.read_pixel_bytes (), pb.rowstride);
             } catch (Error e) {
                 return null;
             }
@@ -84,7 +84,7 @@ namespace Singularity.Apps.Radio {
             if (next != null) Idle.add ((owned) next.func);
         }
 
-        public async Gdk.Texture? load (string raw_url) {
+        public async Sit.Texture? load (string raw_url) {
             string url = raw_url.strip ();
             if (url == "" || !(url.has_prefix ("http://") || url.has_prefix ("https://"))) return null;
             if (memory.has_key (url)) return memory[url];
@@ -104,7 +104,7 @@ namespace Singularity.Apps.Radio {
             return tex;
         }
 
-        private async Gdk.Texture? fetch (string url) {
+        private async Sit.Texture? fetch (string url) {
             string p = path_for (url);
             var file = File.new_for_path (p);
             int64 now = get_real_time ();
@@ -122,7 +122,7 @@ namespace Singularity.Apps.Radio {
             }
             if (!NetworkMonitor.get_default ().network_available) return null;
             yield slot ();
-            Gdk.Texture? tex = null;
+            Sit.Texture? tex = null;
             try {
                 var msg = new Soup.Message ("GET", url);
                 if (msg != null) {
@@ -171,15 +171,15 @@ namespace Singularity.Apps.Radio {
             try {
                 var e = File.new_for_path (dir).enumerate_children ("standard::name", FileQueryInfoFlags.NONE);
                 FileInfo? info;
-                while ((info = e.next_file ()) != null) FileUtils.remove (Path.build_filename (dir, info.get_name ()));
+                while ((info = e.next_file ()) != null) FileUtils.remove (GLib.Path.build_filename (dir, info.get_name ()));
             } catch (Error e) {
             }
         }
     }
 
     public class StationArt : Widget {
-        private Gdk.Texture? texture;
-        private Gdk.Paintable? fallback;
+        private Sit.Texture? texture;
+        private Sit.Paintable? fallback;
         private int size;
         private string url = "";
 
@@ -214,10 +214,10 @@ namespace Singularity.Apps.Radio {
             float w = get_width (), h = get_height ();
             float s = float.min (w, h);
             var rect = Graphene.Rect ().init ((w - s) / 2, (h - s) / 2, s, s);
-            var clip = Gsk.RoundedRect ().init_from_rect (rect, float.max (4, s * 0.18f));
+            var clip = Sit.RoundedRect ().init_from_rect (rect, float.max (4, s * 0.18f));
             snap.push_rounded_clip (clip);
             if (texture != null) {
-                var bg = Gdk.RGBA ();
+                var bg = Sit.RGBA ();
                 bg.parse ("#ffffff");
                 snap.append_color (bg, rect);
                 float tw = texture.width, th = texture.height;
@@ -225,7 +225,7 @@ namespace Singularity.Apps.Radio {
                 if (tw >= s * 0.8f && th >= s * 0.8f) scale = float.max (s / tw, s / th);
                 float dw = tw * scale, dh = th * scale;
                 var tr = Graphene.Rect ().init (rect.origin.x + (s - dw) / 2, rect.origin.y + (s - dh) / 2, dw, dh);
-                snap.append_scaled_texture (texture, Gsk.ScalingFilter.TRILINEAR, tr);
+                snap.append_scaled_texture (texture, Sit.ScalingFilter.TRILINEAR, tr);
             } else {
                 if (fallback == null) {
                     var theme = IconTheme.get_for_display (get_display ());

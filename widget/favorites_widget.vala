@@ -81,7 +81,7 @@ namespace SingularityRadioWidget {
             empty.margin_end = 14;
             append (empty);
 
-            path = Path.build_filename (Environment.get_user_data_dir (), "singularity", "radio", "library.json");
+            path = GLib.Path.build_filename (Environment.get_user_data_dir (), "singularity", "radio", "library.json");
             try {
                 monitor = File.new_for_path (path).monitor_file (FileMonitorFlags.NONE);
                 monitor.changed.connect ((f, o, ev) => {
@@ -160,12 +160,12 @@ namespace SingularityRadioWidget {
             image.pixel_size = logo;
             image.icon_name = "dev.sinty.radio";
             if (f.favicon != "") {
-                string file = Path.build_filename (Environment.get_user_cache_dir (), "singularity-radio", "favicons",
+                string file = GLib.Path.build_filename (Environment.get_user_cache_dir (), "singularity-radio", "favicons",
                     Checksum.compute_for_string (ChecksumType.SHA256, f.favicon));
                 if (FileUtils.test (file, FileTest.EXISTS)) {
                     try {
                         var pixbuf = new Gdk.Pixbuf.from_file_at_scale (file, logo, logo, true);
-                        image.paintable = Gdk.Texture.for_pixbuf (pixbuf);
+                        image.paintable = Singularity.Imaging.texture_from_pixbuf (pixbuf);
                     } catch (Error e) {
                     }
                 }
