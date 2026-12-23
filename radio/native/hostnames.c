@@ -1,3 +1,5 @@
+#define _GNU_SOURCE
+
 #include <netdb.h>
 #include <stdlib.h>
 #include <string.h>
