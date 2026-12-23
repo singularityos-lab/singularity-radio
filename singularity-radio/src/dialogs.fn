@@ -10,13 +10,16 @@ import texts
 
 fn ShowRadioError(title String, message String) void {
     const w = parts() else { return }
-    sinty.NewMessageDialog(w.window.Window, title, "dialog-error-symbolic", message, "").Present()
+    const dialog = sinty.NewMessageDialog(w.window.Window, title, "dialog-error-symbolic", message, "")
+    dialog.Dialog.Window.SetModal(true)
+    dialog.Present()
 }
 
 fn confirmClear(title String, description String, $clear fn() void) void {
     const w = parts() else { return }
     const dialog = sinty.NewConfirmDialog(w.window.Window, title, "edit-clear-all-symbolic", description,
         tr("Clear"), .Destructive)
+    dialog.Dialog.Window.SetModal(true)
     dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($clear) { if answer == .Primary { clear() } })
     dialog.Present()
 }
@@ -47,6 +50,7 @@ fn EditStation(existing Option<radio.Station>) void {
         if isNew { tr("Add Custom Station") } else { tr("Edit Station") }, "",
         if isNew { tr("Adds an internet radio stream to your library.") } else { "" },
         if isNew { tr("Add") } else { tr("Save") }, .Suggested)
+    dialog.Dialog.Window.SetModal(true)
     dialog.Dialog.Window.SetDefaultSize(440, 0)
     const before = match existing {
         Some(station): station.Clone()
@@ -184,6 +188,7 @@ fn chooseSleep() void {
     }
     const dialog = sinty.NewConfirmDialog(w.window.Window, tr("Sleep Timer"), "",
         tr("Playback fades out over the last 30 seconds and then stops."), tr("Start"), .Suggested)
+    dialog.Dialog.Window.SetModal(true)
     dialog.Dialog.Window.SetDefaultSize(380, 0)
     const group = sinty.NewPreferencesGroup(tr("Stop After"))
     const row = sinty.NewSpinRow(tr("Minutes"), "", 1.0, 720.0, 5.0, f64.From(last))
@@ -356,6 +361,7 @@ fn EditAlarm(existing Option<radio.RadioAlarm>) void {
     const choices = alarmChoices(existing)
     const dialog = sinty.NewConfirmDialog(w.window.Window,
         if isNew { tr("New Radio Alarm") } else { tr("Edit Radio Alarm") }, "", "", tr("Save"), .Suggested)
+    dialog.Dialog.Window.SetModal(true)
     dialog.Dialog.Window.SetDefaultSize(420, 0)
     const picker = sinty.NewTimePicker(if isNew { "07:00" } else { before.TimeText() })
     picker.Root.SetHalign(.Center)
