@@ -1,0 +1,1033 @@
+package main
+
+import radio
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.services as services
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.format
+import std.text
+import texts
+
+/// The countries, languages or genres loaded once.
+struct facetList {
+    items col.Vec<radio.Facet>
+}
+
+fn wholeText(value i32) String { format.I32(value) }
+
+fn charCount(value String) i32 {
+    var at u64 = 0
+    var count = 0
+    while at < text.ByteLen(value) {
+        const width = texts.RuneAt(value, at).Width
+        at += width
+        count += 1
+    }
+    count
+}
+
+fn stationCount(count i32) String { i18n.Fill1(trN("%d station", "%d stations", count), wholeText(count)) }
+
+fn append(widget sit.Widget) void {
+    const w = parts() else { return }
+    w.page.Append(widget)
+}
+
+fn cancelLoading() void {
+    var held Option<concurrent.CancellationSource> = .None
+    ui.Edit(fn(&state windowState) void capture(&held) { held = replace state.loading with .None })
+    const running = held else { return }
+    running.Cancel()
+}
+
+/// Notes a request of the page shown and gives what stops it.
+fn startLoading() concurrent.Cancellation {
+    const source = concurrent.NewCancellationSource()
+    const token = source.Token()
+    var pending Option<concurrent.CancellationSource> = .Some($source)
+    ui.Edit(fn(&state windowState) void capture(&pending) { state.loading = replace pending with .None })
+    token
+}
+
+fn doneLoading() void { ui.Edit(fn(&state windowState) void { state.loading = .None }) }
+
+fn setLoadFailed(failed bool) void { ui.Edit(fn(&state windowState) void capture(failed) { state.loadFailed = failed }) }
+
+fn render() void {
+    const w = parts() else { return }
+    cancelLoading()
+    ui.Edit(fn(&state windowState) void {
+        state.loadFailed = false
+        state.detailPlay = .None
+        state.rows.Clear()
+    })
+    while true {
+        const child = w.page.GetFirstChild() else { break }
+        w.page.Remove(child)
+    }
+    const pane = currentView() else { return }
+    if pane.Kind == "library" && favoriteCount() == 0 {
+        w.stack.SetVisibleChildName("welcome")
+        return
+    }
+    if pane.Kind == "alarms" && AlarmsAvailable() && RadioAlarms().Len() == 0 {
+        w.stack.SetVisibleChildName("alarms-empty")
+        return
+    }
+    w.stack.SetVisibleChildName("page")
+    renderKind(pane)
+}
+
+fn renderKind(pane RadioView) void {
+    if pane.Kind == "library" {
+        renderLibrary(pane)
+        return
+    }
+    if pane.Kind == "recent" {
+        renderRecent(pane)
+        return
+    }
+    if pane.Kind == "history" {
+        renderHistory(pane)
+        return
+    }
+    if pane.Kind == "alarms" {
+        renderAlarms()
+        return
+    }
+    if pane.Kind == "facets" {
+        renderFacets(pane)
+        return
+    }
+    if pane.Kind == "detail" {
+        renderDetail(pane)
+        return
+    }
+    renderStations(pane)
+}
+
+fn restoreScroll(pane RadioView) void {
+    const w = parts() else { return }
+    if pane.Scroll <= 0.0 {
+        w.scroll.GetVadjustment().SetValue(0.0)
+        return
+    }
+    const serial = pane.Serial
+    const target = pane.Scroll
+    discard sit.AddIdle(sit.PriorityDefaultIdle(), fn() bool capture(serial, target) {
+        const open = parts() else { return false }
+        if showsView(serial) { open.scroll.GetVadjustment().SetValue(target) }
+        false
+    })
+}
+
+fn wrapped(value String) sit.Label {
+    const label = sit.NewLabel(value)
+    label.SetXalign(0.0)
+    label.SetWrap(true)
+    label
+}
+
+fn dimmed(value String) sit.Label {
+    const label = wrapped(value)
+    label.AddCssClass("dim-label")
+    label
+}
+
+fn header(title String, subtitle String, suffix Option<sit.Button>) sit.Box {
+    const head = sit.NewBox(.Horizontal, 12)
+    head.SetMarginTop(8)
+    const lines = sit.NewBox(.Vertical, 2)
+    lines.SetHexpand(true)
+    lines.SetValign(.Center)
+    const heading = wrapped(title)
+    heading.AddCssClass("radio-page-title")
+    lines.Append(heading)
+    if subtitle != "" { lines.Append(dimmed(subtitle)) }
+    head.Append(lines)
+    match suffix {
+        Some(button): {
+            button.SetValign(.Center)
+            head.Append(button)
+        }
+        None: {}
+    }
+    head
+}
+
+fn pillButton(label String) sit.Button {
+    const button = sit.NewButtonWithLabel(label)
+    button.AddCssClass("pill")
+    button
+}
+
+fn statusPage(title String, description String) sinty.StatusPage {
+    const page = sinty.NewStatusPage("dev.sinty.radio", title, description)
+    page.Root.SetVexpand(true)
+    page
+}
+
+fn statusWithAction(title String, description String, label String, $pressed fn() void) sinty.StatusPage {
+    const page = statusPage(title, description)
+    const button = pillButton(label)
+    button.AddCssClass("suggested-action")
+    button.SetHalign(.Center)
+    discard button.OnClicked($pressed)
+    page.SetChild(.Some(button.AsWidget()))
+    page
+}
+
+fn nothingYet(title String, subtitle String) sinty.WelcomePage {
+    const welcome = sinty.NewWelcomePage("dev.sinty.radio", title, subtitle)
+    welcome.SetSection(true)
+    welcome.SetEmbedded(true)
+    welcome.Root.SetVexpand(true)
+    welcome.AddAction("network-workgroup", tr("Browse Stations"), tr("Popular stations, genres and countries"),
+        fn() void { NavigateRoot("popular") })
+    if localCode() != "" {
+        welcome.AddAction("find-location", tr("Stations Near You"), tr("Local stations from your country"),
+            fn() void { NavigateRoot("local") })
+    }
+    welcome.AddAction("system-search", tr("Search Stations"), tr("Find a station by name, genre or language"),
+        fn() void { focusSearch() })
+    welcome
+}
+
+fn spinnerBox(message String) sit.Box {
+    const box = sit.NewBox(.Vertical, 12)
+    box.SetValign(.Center)
+    box.SetHalign(.Center)
+    box.SetVexpand(true)
+    box.SetMarginTop(48)
+    const spinner = sit.NewSpinner()
+    spinner.SetSpinning(true)
+    spinner.SetSizeRequest(32, 32)
+    box.Append(spinner)
+    const label = sit.NewLabel(message)
+    label.AddCssClass("dim-label")
+    box.Append(label)
+    box
+}
+
+fn stationList(stations col.Vec<radio.Station>, inLibrary bool) sit.ListBox {
+    const list = sit.NewListBox()
+    list.AddCssClass("radio-list")
+    list.SetSelectionMode(.None)
+    stations.Each(fn(at i32, station radio.Station) void capture(list, inLibrary) {
+        discard at
+        list.Append(newStationRow(station, inLibrary))
+    })
+    discard list.OnRowActivated(fn(row sit.ListBoxRow) void {
+        const station = stationOfRow(row) else { return }
+        openDetail(station)
+    })
+    list
+}
+
+fn stationOfRow(row sit.ListBoxRow) Option<radio.Station> {
+    const wanted = sinty.WidgetKey(row)
+    ui.With(fn(state windowState) Option<radio.Station> capture(wanted) {
+        var found Option<radio.Station> = .None
+        state.rows.Each(fn(at i32, known stationRow) void capture(&found, wanted) {
+            discard at
+            if sinty.WidgetKey(known.row) == wanted { found = .Some(known.station.Clone()) }
+        })
+        found
+    })
+}
+
+fn newStationRow(station radio.Station, inLibrary bool) sit.ListBoxRow {
+    const row = sit.NewListBoxRow()
+    sinty.FocusSetKey(row, .Some(station.Key()))
+    const box = sit.NewBox(.Horizontal, 12)
+    const art = NewStationArt(44)
+    art.Widget.Widget.SetValign(.Center)
+    art.ShowStation(station)
+    box.Append(art.Widget.Widget)
+    const lines = sit.NewBox(.Vertical, 2)
+    lines.SetHexpand(true)
+    lines.SetValign(.Center)
+    const name = sit.NewLabel(station.Name)
+    name.AddCssClass("radio-row-name")
+    name.SetXalign(0.0)
+    name.SetEllipsize(.End)
+    lines.Append(name)
+    const subtitle = if station.Custom { radio.HostOf(station.StreamUrl()) } else { station.Subtitle() }
+    if subtitle != "" {
+        const detail = sit.NewLabel(subtitle)
+        detail.AddCssClass("dim-label")
+        detail.AddCssClass("caption")
+        detail.SetXalign(0.0)
+        detail.SetEllipsize(.End)
+        lines.Append(detail)
+    }
+    box.Append(lines)
+    const star = roundButton("non-starred-symbolic")
+    const starred = station.Clone()
+    discard star.OnClicked(fn() void capture($starred) { toggleFavorite(starred) })
+    box.Append(star)
+    const play = roundButton("media-playback-start-symbolic")
+    const played = station.Clone()
+    discard play.OnClicked(fn() void capture($played) { playOrPause(played) })
+    box.Append(play)
+    row.SetChild(box)
+    sinty.SetAccessibleLabel(row, station.Name)
+    const made = stationRow { station = station.Clone() row = row play = play star = star }
+    syncRow(made)
+    var pending Option<stationRow> = .Some($made)
+    ui.Edit(fn(&state windowState) void capture(&pending) {
+        const added = replace pending with .None else { return }
+        state.rows.Push($added)
+    })
+    const asked = station.Clone()
+    attachMenu(row.AsWidget(), fn(x i32, y i32) void capture(row, $asked, inLibrary) {
+        openStationMenu(row.AsWidget(), asked, x, y, inLibrary)
+    })
+    row
+}
+
+fn playOrPause(station radio.Station) void {
+    if isCurrent(station) && PlayerActive() { PausePlayer() } else { PlayStation(station) }
+}
+
+/// Opens a menu with the right button and with a long press.
+fn attachMenu(widget sit.WidgetRef, $open fn(i32, i32) void) void {
+    const opener = sinty.NewCallback<[2]f64>(fn(spot [2]f64) void capture($open) {
+        open(sinty.TruncateToInt(spot[0]), sinty.TruncateToInt(spot[1]))
+    })
+    const click = sit.NewGestureClick()
+    click.SetButton(3)
+    const clicked = opener.Clone()
+    discard click.OnPressed(fn(presses i32, x f64, y f64) void capture($clicked) {
+        discard presses
+        clicked.Call([x, y])
+    })
+    widget.AddController(click)
+    const press = sit.NewGestureLongPress()
+    discard press.OnPressed(fn(x f64, y f64) void capture($opener) { opener.Call([x, y]) })
+    widget.AddController(press)
+}
+
+fn openStationMenu(anchor sit.WidgetRef, station radio.Station, x i32, y i32, inLibrary bool) void {
+    const menu = sinty.NewContextMenu(anchor)
+    const current = isCurrent(station) && PlayerActive()
+    const played = station.Clone()
+    menu.AddItem(if current { tr("Pause") } else { tr("Play") },
+        if current { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" },
+        fn() void capture($played, current) { if current { PausePlayer() } else { PlayStation(played) } })
+    const shown = station.Clone()
+    menu.AddItem(tr("Details"), "view-more-symbolic", fn() void capture($shown) { openDetail(shown) })
+    const link = if station.Homepage != "" { text.Copy(station.Homepage) } else { station.StreamUrl() }
+    if link != "" {
+        const name = text.Copy(station.Name)
+        menu.AddItem(tr("Share…"), "singularity-share-symbolic", fn() void capture($link, $name) { shareLink(link, name) })
+    }
+    const kept = isFavorite(station)
+    const starred = station.Clone()
+    menu.AddItem(starTip(kept), if kept { "non-starred-symbolic" } else { "starred-symbolic" },
+        fn() void capture($starred) { toggleFavorite(starred) })
+    const stream = station.StreamUrl()
+    menu.AddItem(tr("Copy Stream Address"), "edit-copy-symbolic", fn() void capture($stream) { copyText(stream) })
+    if station.Custom {
+        const edited = station.Clone()
+        menu.AddItem(tr("Edit"), "document-edit-symbolic", fn() void capture($edited) { EditStation(.Some(edited.Clone())) })
+    }
+    if inLibrary && kept && favoriteCount() > 1 { addMoves(menu, station) }
+    menu.PointAt(x, y)
+    menu.Popup()
+}
+
+fn addMoves(menu sinty.ContextMenu, station radio.Station) void {
+    const at = radio.StationIndex(favorites(), station.Key())
+    menu.AddSeparator()
+    if at > 0 {
+        const moved = station.Clone()
+        menu.AddItem(tr("Move Up"), "go-up-symbolic", fn() void capture($moved, at) { moveFavorite(moved, at - 1) })
+    }
+    if at >= 0 && at < favoriteCount() - 1 {
+        const moved = station.Clone()
+        menu.AddItem(tr("Move Down"), "go-down-symbolic", fn() void capture($moved, at) { moveFavorite(moved, at + 1) })
+    }
+}
+
+fn moveFavorite(station radio.Station, to i32) void {
+    EditLibrary(fn(&library radio.Library) void capture(station, to) { library.MoveFavorite(station, to) })
+}
+
+fn shareLink(link String, name String) void {
+    const w = parts() else { return }
+    var links = texts.NewList()
+    links.Append(text.Copy(link))
+    discard services.ShareUris(w.window.Window, links, name)
+}
+
+fn renderLibrary(pane RadioView) void {
+    const bin = sinty.NewAdaptiveBin(fn(kind sinty.FormFactorKind) sit.WidgetRef {
+        match kind {
+            Tv: libraryShelves().AsWidget()
+            _: libraryColumn().AsWidget()
+        }
+    })
+    append(bin.Widget)
+    restoreScroll(pane)
+}
+
+fn libraryColumn() sit.Box {
+    const column = sit.NewBox(.Vertical, 16)
+    column.Append(header(tr("Library"), stationCount(favoriteCount()), .None))
+    column.Append(stationList(favorites(), true))
+    column
+}
+
+fn libraryShelves() sit.Box {
+    const column = sit.NewBox(.Vertical, 28)
+    column.SetMarginTop(16)
+    column.SetMarginBottom(24)
+    if recentCount() > 0 { column.Append(stationShelf(tr("Recently Played"), recentStations()).Box) }
+    column.Append(stationShelf(tr("Your Stations"), favorites()).Box)
+    column
+}
+
+fn stationShelf(title String, stations col.Vec<radio.Station>) sinty.MediaShelf {
+    const shelf = sinty.NewMediaShelf(title, 168, false)
+    stations.Each(fn(at i32, station radio.Station) void capture(shelf) {
+        discard at
+        const art = shelf.AppendTile("dev.sinty.radio", station.Name, station.Subtitle(), .Some(station.Key()))
+        showFavicon(art, station)
+    })
+    const items = col.CloneVec<radio.Station>(stations)
+    shelf.OnItemActivated(fn(at u32) void capture($items) {
+        const index = i32.From(at) else { return }
+        if index < items.Len() { openDetail(col.At(items, index)) }
+    })
+    shelf
+}
+
+fn showFavicon(art sinty.MediaArt, station radio.Station) void {
+    const url = texts.Trim(station.Favicon)
+    if url == "" return
+    match PeekIcon(url) {
+        Some(known): {
+            art.SetPaintable(.Some(known.AsPaintable()))
+            return
+        }
+        None: {}
+    }
+    LoadIcon(url, fn(texture Option<sit.Texture>) void capture(art) {
+        const found = texture else { return }
+        art.SetPaintable(.Some(found.AsPaintable()))
+    })
+}
+
+fn renderRecent(pane RadioView) void {
+    var clear Option<sit.Button> = .None
+    if recentCount() > 0 {
+        const button = pillButton(tr("Clear"))
+        discard button.OnClicked(fn() void { ConfirmClearRecent() })
+        clear = .Some(button)
+    }
+    append(header(tr("Recently Played"), "", clear))
+    if recentCount() == 0 {
+        append(nothingYet(tr("Nothing Played Yet"), tr("No recent stations.")).Root)
+        return
+    }
+    append(stationList(recentStations(), false))
+    restoreScroll(pane)
+}
+
+fn searchDirectory(query radio.Query, $done fn(Result<col.Vec<radio.Station>, radio.DirectoryError>) void) void {
+    const servers = currentServers()
+    const asked = query.Clone()
+    const stop = startLoading()
+    const kept = stop.Clone()
+    discard sinty.RunCancellable<radio.Found<col.Vec<radio.Station>>>(
+        stop,
+        fn(token concurrent.Cancellation) radio.Found<col.Vec<radio.Station>> capture($servers, $asked) {
+            radio.SearchStations(servers.Clone(), asked, token)
+        },
+        fn(found radio.Found<col.Vec<radio.Station>>) void capture($kept, $done) {
+            keepServers(found.Servers)
+            if kept.IsRequested() return
+            done(found.Value)
+        }
+    )
+}
+
+fn renderStations(pane RadioView) void {
+    append(header(pane.Title, pane.Subtitle, .None))
+    if pane.Results.IsSome() {
+        showResults(pane)
+        restoreScroll(pane)
+        return
+    }
+    const query = clonedQuery(pane.Query) else { return }
+    const spinner = spinnerBox(tr("Finding stations…"))
+    append(spinner)
+    const serial = pane.Serial
+    const limit = query.Limit
+    searchDirectory(query, fn(found Result<col.Vec<radio.Station>, radio.DirectoryError>) void capture(serial, limit, spinner) {
+        const w = parts() else { return }
+        if !showsView(serial) return
+        doneLoading()
+        w.page.Remove(spinner)
+        match found {
+            Ok(stations): {
+                editView(fn(&shown RadioView) void capture(stations, limit) {
+                    shown.More = stations.Len() >= limit
+                    shown.Results = .Some(col.CloneVec<radio.Station>(stations))
+                })
+                const shown = currentView() else { return }
+                showResults(shown)
+            }
+            Err(problem): { showLoadError(problem) }
+        }
+    })
+}
+
+fn showLoadError(problem radio.DirectoryError) void {
+    setLoadFailed(true)
+    const title = if radio.WasOffline(problem) { tr("You Are Offline") } else { tr("Stations Are Not Available") }
+    append(statusWithAction(title, radio.ProblemText(problem), tr("Try Again"), fn() void { render() }).Root)
+}
+
+fn showResults(pane RadioView) void {
+    const results = clonedStations(pane.Results) else { return }
+    if results.Len() == 0 {
+        const description = if pane.Kind == "search" { tr("Search by name, genre, country or language.") } else { tr("No stations.") }
+        append(statusWithAction(tr("No Stations Found"), description, tr("Browse Stations"),
+            fn() void { NavigateRoot("popular") }).Root)
+        return
+    }
+    const list = stationList(results, false)
+    append(list)
+    if !pane.More return
+    const more = pillButton(tr("Show More"))
+    more.SetHalign(.Center)
+    more.SetMarginTop(4)
+    append(more)
+    const serial = pane.Serial
+    discard more.OnClicked(fn() void capture(more, list, serial) { loadMore(more, list, serial) })
+}
+
+fn loadMore(more sit.Button, list sit.ListBox, serial i32) void {
+    const pane = currentView() else { return }
+    if pane.Serial != serial return
+    const first = clonedQuery(pane.Query) else { return }
+    const known = clonedStations(pane.Results) else { return }
+    more.SetSensitive(false)
+    more.SetLabel(tr("Loading…"))
+    var query = first.Clone()
+    query.Offset = known.Len()
+    const limit = query.Limit
+    searchDirectory(query, fn(found Result<col.Vec<radio.Station>, radio.DirectoryError>) void capture(more, list, serial, limit) {
+        const w = parts() else { return }
+        if !showsView(serial) return
+        doneLoading()
+        match found {
+            Ok(extra): {
+                if addResults(list, extra, limit) {
+                    more.SetSensitive(true)
+                    more.SetLabel(tr("Show More"))
+                } else {
+                    w.page.Remove(more)
+                }
+            }
+            Err(problem): {
+                more.SetSensitive(true)
+                more.SetLabel(tr("Try Again"))
+                more.SetTooltipText(radio.ProblemText(problem))
+            }
+        }
+    })
+}
+
+/// Adds the stations not listed yet; true while there may be more.
+fn addResults(list sit.ListBox, extra col.Vec<radio.Station>, limit i32) bool {
+    const pane = currentView() else { return false }
+    const listed = clonedStations(pane.Results) else { col.NewVec<radio.Station>() }
+    var results = listed
+    const known = results.Len()
+    var at = 0
+    while at < extra.Len() {
+        const station = col.At(extra, at)
+        at += 1
+        const index = radio.StationIndex(results, station.Key())
+        if index >= 0 && index < known { continue }
+        list.Append(newStationRow(station, false))
+        results.Push($station)
+    }
+    const more = extra.Len() >= limit && results.Len() < 1000
+    var pending Option<col.Vec<radio.Station>> = .Some($results)
+    editView(fn(&shown RadioView) void capture(&pending, more) {
+        shown.Results = replace pending with .None
+        shown.More = more
+    })
+    more
+}
+
+fn facetKind(navigation String) String { if navigation == "genres" { "tags" } else { text.Copy(navigation) } }
+
+fn renderFacets(pane RadioView) void {
+    const kind = facetKind(pane.Nav)
+    append(header(pane.Title, facetHint(kind), .None))
+    const known = ui.With(fn(state windowState) Option<col.Vec<radio.Facet>> capture(kind) {
+        var found Option<col.Vec<radio.Facet>> = .None
+        discard state.facets.Visit(kind, fn(list facetList) void capture(&found) {
+            found = .Some(col.CloneVec<radio.Facet>(list.items))
+        })
+        found
+    })
+    match known {
+        Some(list): {
+            append(facetFlow(kind, list))
+            restoreScroll(pane)
+            return
+        }
+        None: {}
+    }
+    const spinner = spinnerBox(tr("Loading…"))
+    append(spinner)
+    const serial = pane.Serial
+    const servers = currentServers()
+    const stop = startLoading()
+    const kept = stop.Clone()
+    const asked = text.Copy(kind)
+    discard sinty.RunCancellable<radio.Found<col.Vec<radio.Facet>>>(
+        stop,
+        fn(token concurrent.Cancellation) radio.Found<col.Vec<radio.Facet>> capture($servers, $asked) {
+            radio.DirectoryFacets(servers.Clone(), asked, token)
+        },
+        fn(found radio.Found<col.Vec<radio.Facet>>) void capture($kept, $kind, serial, spinner) {
+            keepServers(found.Servers)
+            const w = parts() else { return }
+            if kept.IsRequested() || !showsView(serial) return
+            doneLoading()
+            w.page.Remove(spinner)
+            showLoadedFacets(kind, found.Value)
+        }
+    )
+}
+
+fn showLoadedFacets(kind String, found Result<col.Vec<radio.Facet>, radio.DirectoryError>) void {
+    match found {
+        Ok(list): { showFacets(kind, list) }
+        Err(problem): { showLoadError(problem) }
+    }
+}
+
+fn showFacets(kind String, list col.Vec<radio.Facet>) void {
+    var pending Option<facetList> = .Some(facetList { items = col.CloneVec<radio.Facet>(list) })
+    ui.Edit(fn(&state windowState) void capture(kind, &pending) {
+        const loaded = replace pending with .None else { return }
+        state.facets.Set(kind, $loaded)
+    })
+    if list.Len() > 0 {
+        append(facetFlow(kind, list))
+        return
+    }
+    append(statusWithAction(tr("Nothing Found"), tr("No stations listed."), tr("Browse Stations"),
+        fn() void { NavigateRoot("popular") }).Root)
+}
+
+fn facetHint(kind String) String {
+    if kind == "tags" return tr("Choose a genre to see its stations")
+    if kind == "countries" return tr("Choose a country to see its stations")
+    tr("Choose a language to see its stations")
+}
+
+/// Writes a lower case name with capitals.
+fn titled(code u64) u64 {
+    const narrow = u32.From(code) else { return code }
+    u64.From(gio.UnicharTotitle(narrow))
+}
+
+fn displayName(name String) String {
+    if name == "" || texts.Lower(name) != name return text.Copy(name)
+    var shown = ""
+    var first = true
+    var at u64 = 0
+    while at < text.ByteLen(name) {
+        const rune = texts.RuneAt(name, at)
+        shown += texts.FromCode(if first { titled(rune.Code) } else { rune.Code })
+        first = rune.Code == 32 || rune.Code == 45 || rune.Code == 47
+        at += rune.Width
+    }
+    shown
+}
+
+fn newFlow(spacing u32, perLine u32) sit.FlowBox {
+    const flow = sit.NewFlowBox()
+    flow.SetSelectionMode(.None)
+    flow.SetColumnSpacing(spacing)
+    flow.SetRowSpacing(spacing)
+    flow.SetMaxChildrenPerLine(perLine)
+    flow
+}
+
+fn facetFlow(kind String, facets col.Vec<radio.Facet>) sit.FlowBox {
+    const flow = newFlow(8, 30)
+    flow.SetHomogeneous(false)
+    flow.SetValign(.Start)
+    facets.Each(fn(at i32, facet radio.Facet) void capture(flow, kind) {
+        discard at
+        const chip = sit.NewButton()
+        chip.AddCssClass("flat")
+        chip.AddCssClass("radio-chip")
+        const inner = sit.NewBox(.Horizontal, 6)
+        inner.Append(sit.NewLabel(displayName(facet.Name)))
+        const count = sit.NewLabel(wholeText(facet.Count))
+        count.AddCssClass("radio-chip-count")
+        inner.Append(count)
+        chip.SetChild(inner)
+        chip.SetTooltipText(stationCount(facet.Count))
+        const chosen = facet.Clone()
+        const group = text.Copy(kind)
+        discard chip.OnClicked(fn() void capture($chosen, $group) { openFacet(group, chosen) })
+        flow.Append(chip)
+    })
+    flow
+}
+
+fn openFacet(kind String, facet radio.Facet) void {
+    var query = radio.NewQuery()
+    var subtitle = tr("Language")
+    if kind == "tags" {
+        query.Tag = text.Copy(facet.Name)
+        subtitle = tr("Genre")
+    }
+    if kind == "countries" {
+        if facet.Code != "" { query.CountryCode = text.Copy(facet.Code) } else { query.Country = text.Copy(facet.Name) }
+        subtitle = tr("Country")
+    }
+    if kind != "tags" && kind != "countries" { query.Language = text.Copy(facet.Name) }
+    pushView(newView("stations", displayName(facet.Name), subtitle, viewNavigation(), .Some(query)))
+}
+
+/// Opens the page of a station.
+fn openDetail(station radio.Station) void {
+    match currentView() {
+        Some(pane): {
+            if pane.Kind == "detail" && stationKey(pane.Station) == station.Key() return
+        }
+        None: {}
+    }
+    var pane = newView("detail", station.Name, "", viewNavigation(), .None)
+    pane.Station = .Some(station.Clone())
+    pushView(pane)
+}
+
+fn detailChips(station radio.Station) Option<sit.FlowBox> {
+    const tags = station.TagList(8)
+    if tags.Len() == 0 return .None
+    const chips = newFlow(6, 8)
+    chips.SetMarginTop(4)
+    var at = 0
+    while at < tags.Len() {
+        const facet = radio.Facet { Name = tags.At(at) Code = "" Count = 0 }
+        at += 1
+        const chip = sit.NewButtonWithLabel(displayName(facet.Name))
+        chip.AddCssClass("flat")
+        chip.AddCssClass("radio-chip")
+        discard chip.OnClicked(fn() void capture($facet) { openFacet("tags", facet) })
+        chips.Append(chip)
+    }
+    .Some(chips)
+}
+
+fn detailActions(station radio.Station) sit.Box {
+    const row = sit.NewBox(.Horizontal, 8)
+    row.SetMarginTop(10)
+    const play = pillButton(if isCurrent(station) && PlayerActive() { tr("Pause") } else { tr("Play") })
+    play.AddCssClass("suggested-action")
+    const played = station.Clone()
+    discard play.OnClicked(fn() void capture($played) { playOrPause(played) })
+    ui.Edit(fn(&state windowState) void capture(play) { state.detailPlay = .Some(play) })
+    sinty.FocusSetPrimary(play, true)
+    row.Append(play)
+    const keep = pillButton(starTip(isFavorite(station)))
+    const starred = station.Clone()
+    discard keep.OnClicked(fn() void capture($starred) { toggleFavorite(starred) })
+    row.Append(keep)
+    if station.Custom {
+        const change = pillButton(tr("Edit"))
+        const edited = station.Clone()
+        discard change.OnClicked(fn() void capture($edited) { EditStation(.Some(edited.Clone())) })
+        row.Append(change)
+    }
+    row
+}
+
+fn renderDetail(pane RadioView) void {
+    const w = parts() else { return }
+    const shown = clonedStation(pane.Station) else { return }
+    const station = FindStation(shown.Key()) else { shown.Clone() }
+    editView(fn(&current RadioView) void capture(station) { current.Station = .Some(station.Clone()) })
+    const top = sit.NewBox(.Horizontal, 20)
+    top.SetMarginTop(12)
+    const art = NewStationArt(144)
+    art.Widget.Widget.SetValign(.Start)
+    art.ShowStation(station)
+    top.Append(art.Widget.Widget)
+    const info = sit.NewBox(.Vertical, 6)
+    info.SetValign(.Center)
+    info.SetHexpand(true)
+    const name = wrapped(station.Name)
+    name.AddCssClass("radio-detail-name")
+    name.SetSelectable(true)
+    info.Append(name)
+    const place = station.Location()
+    const subtitle = if station.Custom { tr("Custom station") } else { text.Copy(place) }
+    if subtitle != "" { info.Append(dimmed(subtitle)) }
+    match detailChips(station) {
+        Some(chips): { info.Append(chips) }
+        None: {}
+    }
+    info.Append(detailActions(station))
+    top.Append(info)
+    append(top)
+    append(broadcastGroup(station, place).Root)
+    if !station.LastCheckOk { append(dimmed(tr("The station directory failed to reach this stream at its last check."))) }
+    if !station.Custom {
+        const credit = sit.NewLabel(tr("Station information from radio-browser.info"))
+        credit.AddCssClass("dim-label")
+        credit.AddCssClass("caption")
+        credit.SetXalign(0.0)
+        append(credit)
+    }
+    w.scroll.GetVadjustment().SetValue(0.0)
+}
+
+fn rowButton(icon String, tip String) sit.Button {
+    const button = sit.NewButtonFromIconName(icon)
+    button.AddCssClass("flat")
+    button.SetValign(.Center)
+    button.SetTooltipText(tip)
+    button
+}
+
+fn broadcastGroup(station radio.Station, place String) sinty.PreferencesGroup {
+    const group = sinty.NewPreferencesGroup(tr("Broadcast"))
+    const quality = station.FormatQuality()
+    if quality != "" { group.AddRow(sinty.NewActionRow(tr("Quality"), quality).Row) }
+    if texts.Trim(station.Language) != "" {
+        group.AddRow(sinty.NewActionRow(tr("Language"), displayName(texts.Replace(station.Language, ",", ", "))).Row)
+    }
+    if place != "" { group.AddRow(sinty.NewActionRow(tr("Location"), place).Row) }
+    if !station.Custom && (station.Votes > 0 || station.Clicks > 0) {
+        group.AddRow(sinty.NewActionRow(tr("Popularity"),
+            i18n.Fill2(tr("%s votes · %s plays today"), wholeText(station.Votes), wholeText(station.Clicks))).Row)
+    }
+    if station.Homepage != "" && radio.IsStreamUrl(station.Homepage) {
+        const row = sinty.NewActionRow(tr("Website"), station.Homepage)
+        const open = rowButton("web-browser-symbolic", tr("Open Website"))
+        const link = text.Copy(station.Homepage)
+        discard open.OnClicked(fn() void capture($link) {
+            const w = parts() else { return }
+            sinty.Launch(w.window.Window, link)
+        })
+        row.AddSuffix(open)
+        group.AddRow(row.Row)
+    }
+    const address = station.StreamUrl()
+    const stream = sinty.NewActionRow(tr("Stream Address"), address)
+    const copy = rowButton("edit-copy-symbolic", tr("Copy Stream Address"))
+    discard copy.OnClicked(fn() void capture($address) { copyText(address) })
+    stream.AddSuffix(copy)
+    group.AddRow(stream.Row)
+    group
+}
+
+fn dayStart(day gio.DateTime) Option<gio.DateTime> {
+    gio.NewDateTimeLocal(day.GetYear(), day.GetMonth(), day.GetDayOfMonth(), 0, 0, 0.0)
+}
+
+fn formatted(day gio.DateTime, pattern String) String {
+    const value = day.Format(pattern) else { "" }
+    value
+}
+
+fn dayLabel(stamp i64) String {
+    const day = gio.NewDateTimeFromUnixLocal(stamp) else { return "" }
+    const now = gio.NewDateTimeNowLocal() else { return "" }
+    const today = dayStart(now) else { return "" }
+    const start = dayStart(day) else { return "" }
+    const days = today.Difference(start) / 86400000000
+    if days == 0 return tr("Today")
+    if days == 1 return tr("Yesterday")
+    formatted(day, if day.GetYear() == now.GetYear() { "%A %-d %B" } else { "%-d %B %Y" })
+}
+
+fn renderHistory(pane RadioView) void {
+    const entries = songs()
+    var clear Option<sit.Button> = .None
+    if entries.Len() > 0 {
+        const button = pillButton(tr("Clear"))
+        discard button.OnClicked(fn() void { ConfirmClearHistory() })
+        clear = .Some(button)
+    }
+    const hint = if RecordsHistory() { tr("Songs announced by the stations you listened to") } else {
+        tr("Song history is off. Turn it on in Settings.")
+    }
+    append(header(tr("History"), hint, clear))
+    if entries.Len() == 0 {
+        append(nothingYet(tr("No Songs Yet"), "").Root)
+        return
+    }
+    var group Option<sinty.PreferencesGroup> = .None
+    var currentDay = ""
+    var at = 0
+    while at < entries.Len() {
+        const entry = col.At(entries, at)
+        const day = dayLabel(entry.Time)
+        if at == 0 || day != currentDay {
+            const made = sinty.NewPreferencesGroup(day)
+            append(made.Root)
+            group = .Some(made)
+            currentDay = day
+        }
+        at += 1
+        match group {
+            Some(open): { open.AddRow(historyRow(entry).Row) }
+            None: {}
+        }
+    }
+    restoreScroll(pane)
+}
+
+fn historyRow(entry radio.HistoryEntry) sinty.ActionRow {
+    const time = match gio.NewDateTimeFromUnixLocal(entry.Time) {
+        Some(stamp): formatted(stamp, "%H:%M")
+        None: ""
+    }
+    const row = sinty.NewActionRow(entry.Title, if entry.Station != "" { entry.Station + " · " + time } else { text.Copy(time) })
+    const copy = rowButton("edit-copy-symbolic", tr("Copy Title"))
+    sinty.SetAccessibleLabel(copy, tr("Copy Title"))
+    const copied = text.Copy(entry.Title)
+    discard copy.OnClicked(fn() void capture($copied) { copyText(copied) })
+    row.AddSuffix(copy)
+    const find = rowButton("system-search-symbolic", tr("Search the Web"))
+    sinty.SetAccessibleLabel(find, tr("Search the Web"))
+    const wanted = text.Copy(entry.Title)
+    discard find.OnClicked(fn() void capture($wanted) { searchWeb(wanted) })
+    row.AddSuffix(find)
+    const opened = text.Copy(entry.Title)
+    row.OnActivated(fn() void capture($opened) { searchWeb(opened) })
+    const anchor = row.Row.AsWidget()
+    const asked = entry.Clone()
+    attachMenu(row.Row.AsWidget(), fn(x i32, y i32) void capture(anchor, $asked) { openHistoryMenu(anchor, asked, x, y) })
+    row
+}
+
+fn openHistoryMenu(anchor sit.WidgetRef, entry radio.HistoryEntry, x i32, y i32) void {
+    const menu = sinty.NewContextMenu(anchor)
+    const copied = text.Copy(entry.Title)
+    menu.AddItem(tr("Copy Title"), "edit-copy-symbolic", fn() void capture($copied) { copyText(copied) })
+    const wanted = text.Copy(entry.Title)
+    menu.AddItem(tr("Search the Web"), "system-search-symbolic", fn() void capture($wanted) { searchWeb(wanted) })
+    match FindStation(entry.StationKey) {
+        Some(station): {
+            menu.AddItem(i18n.Fill1(tr("Play %s"), station.Name), "media-playback-start-symbolic",
+                fn() void capture($station) { PlayStation(station) })
+        }
+        None: {}
+    }
+    menu.AddSeparator()
+    const removed = entry.Clone()
+    menu.AddStyledItem(tr("Remove from History"), "user-trash-symbolic", "destructive", fn() void capture($removed) {
+        EditHistory(fn(&history radio.History) void capture(removed) { history.Remove(removed) })
+    })
+    menu.PointAt(x, y)
+    menu.Popup()
+}
+
+fn buildAlarmsWelcome() sinty.WelcomePage {
+    const welcome = sinty.NewWelcomePage("dev.sinty.radio", tr("Radio Alarms"),
+        tr("Wake up to a station. Alarms ring through Clock, also with Radio closed."))
+    welcome.SetSection(true)
+    welcome.AddAction("dev.sinty.clock", tr("New Radio Alarm"), tr("Choose a station, a time and the days"),
+        fn() void { EditAlarm(.None) })
+    welcome
+}
+
+fn renderAlarms() void {
+    if !AlarmsAvailable() {
+        append(header(tr("Alarms"), "", .None))
+        append(statusPage(tr("Alarms Need Clock"), tr("Radio alarms require Clock.")).Root)
+        return
+    }
+    const add = pillButton(tr("New Alarm"))
+    add.AddCssClass("suggested-action")
+    discard add.OnClicked(fn() void { EditAlarm(.None) })
+    append(header(tr("Alarms"), tr("Alarms ring through Clock, where you can also see them"), .Some(add)))
+    const group = sinty.NewDescribedPreferencesGroup(tr("Wake-Up Stations"),
+        tr("The alarm opens Radio on the station. If Radio fails to start, Clock rings."))
+    const known = RadioAlarms()
+    var at = 0
+    while at < known.Len() {
+        group.AddRow(alarmRow(col.At(known, at)).Row)
+        at += 1
+    }
+    append(group.Root)
+    const problem = AlarmProblem()
+    if problem == "" return
+    const warning = wrapped(problem)
+    warning.AddCssClass("error")
+    append(warning)
+}
+
+/// The station of an alarm, from the library or as it was saved with the alarm.
+fn stationOfAlarm(alarm radio.RadioAlarm) Option<radio.Station> {
+    const found = FindStation(alarm.StationKey)
+    if found.IsSome() return found
+    AlarmStation(alarm.StationKey)
+}
+
+fn timeToRing(alarm radio.RadioAlarm) String {
+    const now = gio.NewDateTimeNowLocal() else { return "" }
+    const next = radio.NextRing(alarm.Hour, alarm.Minute, alarm.Days, now) else { return "" }
+    const minutes = i32.From(next.Difference(now) / 60000000) else { return "" }
+    if minutes < 60 return i18n.Fill1(tr("in %d min"), wholeText(minutes + 1))
+    if minutes < 1440 return i18n.Fill2(tr("in %d h %d min"), wholeText(minutes / 60), wholeText(minutes % 60))
+    ""
+}
+
+fn alarmRow(alarm radio.RadioAlarm) sinty.ActionRow {
+    const name = match stationOfAlarm(alarm) {
+        Some(station): text.Copy(station.Name)
+        None: tr("Unknown station")
+    }
+    var subtitle = alarm.DaysText() + " · " + name
+    if alarm.Enabled {
+        const left = timeToRing(alarm)
+        if left != "" { subtitle += " · " + left }
+    }
+    const row = sinty.NewActionRow(alarm.TimeText(), subtitle)
+    row.Row.AddCssClass("radio-alarm-row")
+    if !alarm.Enabled { row.Row.AddCssClass("dim-label") }
+    const change = rowButton("document-edit-symbolic", tr("Edit"))
+    sinty.SetAccessibleLabel(change, tr("Edit"))
+    const edited = alarm.Clone()
+    discard change.OnClicked(fn() void capture($edited) { EditAlarm(.Some(edited.Clone())) })
+    row.AddSuffix(change)
+    const remove = rowButton("user-trash-symbolic", tr("Delete"))
+    sinty.SetAccessibleLabel(remove, tr("Delete"))
+    const removed = alarm.Clone()
+    discard remove.OnClicked(fn() void capture($removed) { RemoveAlarm(removed) })
+    row.AddSuffix(remove)
+    const toggle = sit.NewSwitch()
+    toggle.SetValign(.Center)
+    toggle.SetActive(alarm.Enabled)
+    sinty.SetAccessibleLabel(toggle, tr("Enabled"))
+    const switched = alarm.Clone()
+    discard toggle.OnActive(fn() void capture(toggle, $switched) {
+        if toggle.GetActive() != switched.Enabled { EnableAlarm(switched, toggle.GetActive()) }
+    })
+    row.AddSuffix(toggle)
+    const opened = alarm.Clone()
+    row.OnActivated(fn() void capture($opened) { EditAlarm(.Some(opened.Clone())) })
+    row
+}

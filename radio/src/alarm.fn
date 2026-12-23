@@ -1,0 +1,193 @@
+package radio
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit.gio as gio
+import std.text
+import texts
+
+fn Monday() u32 { 1 }
+
+fn Weekdays() u32 { 31 }
+
+fn EveryDay() u32 { 127 }
+
+fn Weekends() u32 { 96 }
+
+/// An alarm of the clock that plays a station.
+struct RadioAlarm implements col.Cloner<RadioAlarm> {
+    Id String
+    Hour i32
+    Minute i32
+    Days u32
+    Label String
+    Enabled bool
+    StationKey String
+
+    fn Clone(self) RadioAlarm {
+        RadioAlarm {
+            Id = text.Copy(self.Id) Hour = self.Hour Minute = self.Minute Days = self.Days
+            Label = text.Copy(self.Label) Enabled = self.Enabled StationKey = text.Copy(self.StationKey)
+        }
+    }
+
+    fn TimeText(self) String { twoDigits(self.Hour) + ":" + twoDigits(self.Minute) }
+
+    fn DaysText(self) String { DescribeDays(self.Days) }
+}
+
+fn NewRadioAlarm() RadioAlarm {
+    RadioAlarm { Id = "" Hour = 7 Minute = 0 Days = 0 Label = "" Enabled = true StationKey = "" }
+}
+
+fn DayName(index i32) String {
+    if index == 0 return tr("Mon")
+    if index == 1 return tr("Tue")
+    if index == 2 return tr("Wed")
+    if index == 3 return tr("Thu")
+    if index == 4 return tr("Fri")
+    if index == 5 return tr("Sat")
+    tr("Sun")
+}
+
+/// The bit of a day, counting from Monday.
+fn DayBit(index i32) u32 {
+    var bit u32 = 1
+    var at = 0
+    while at < index {
+        bit *= 2
+        at += 1
+    }
+    bit
+}
+
+fn DescribeDays(mask u32) String {
+    const days = mask & EveryDay()
+    if days == 0 return tr("Once")
+    if days == EveryDay() return tr("Every day")
+    if days == Weekdays() return tr("Weekdays")
+    if days == Weekends() return tr("Weekends")
+    var picked = texts.NewList()
+    var at = 0
+    while at < 7 {
+        if (days & DayBit(at)) != 0 { picked.Append(DayName(at)) }
+        at += 1
+    }
+    texts.Join(picked, ", ")
+}
+
+/// The next time an alarm rings after a moment.
+fn NextRing(hour i32, minute i32, days u32, after gio.DateTime) Option<gio.DateTime> {
+    const start = gio.NewDateTimeLocal(after.GetYear(), after.GetMonth(), after.GetDayOfMonth(), 0, 0, 0.0) else { return .None }
+    var at = 0
+    while at < 8 {
+        const day = start.AddDays(at) else { return .None }
+        at += 1
+        const ring = gio.NewDateTimeLocal(day.GetYear(), day.GetMonth(), day.GetDayOfMonth(), hour, minute, 0.0) else { continue }
+        if ring.Compare(after) <= 0 continue
+        if (days & EveryDay()) == 0 || (days & DayBit(ring.GetDayOfWeek() - 1)) != 0 return .Some(ring)
+    }
+    start.AddDays(8)
+}
+
+fn AlarmAppId() String { "dev.sinty.radio" }
+
+fn AlarmAction() String { "play-station" }
+
+fn alarmsType() String { "a(siiusb)" }
+
+fn actionsType() String { "a{s(sss)}" }
+
+/// Lists the alarms of the clock that play a station, by time.
+fn ReadAlarms(alarms sinty.Variant, actions sinty.Variant) col.Vec<RadioAlarm> {
+    var list = col.NewVec<RadioAlarm>()
+    if !alarms.Is(alarmsType()) || !actions.Is(actionsType()) return list
+    var at = 0
+    while at < alarms.Len() {
+        const alarm = alarms.At(at)
+        at += 1
+        const run = actions.Lookup(alarm.At(0).Text()) else { continue }
+        const target = run.At(2).Text()
+        if run.At(0).Text() != AlarmAppId() || run.At(1).Text() != AlarmAction() || target == "" continue
+        list.Push(RadioAlarm {
+            Id = alarm.At(0).Text()
+            Hour = clamped(alarm.At(1).Int32(), 0, 23)
+            Minute = clamped(alarm.At(2).Int32(), 0, 59)
+            Days = alarm.At(3).Uint32() & EveryDay()
+            Label = alarm.At(4).Text()
+            Enabled = alarm.At(5).Bool()
+            StationKey = target
+        })
+    }
+    list.Sort(fn(left RadioAlarm, right RadioAlarm) i32 { left.Hour * 60 + left.Minute - right.Hour * 60 - right.Minute })
+    list
+}
+
+fn packedAlarm(alarm RadioAlarm) sinty.Variant {
+    var builder = sinty.NewVariantBuilder("(siiusb)")
+    builder.Add(sinty.VariantText(alarm.Id))
+    builder.Add(sinty.VariantInt32(alarm.Hour))
+    builder.Add(sinty.VariantInt32(alarm.Minute))
+    builder.Add(sinty.VariantUint32(alarm.Days))
+    builder.Add(sinty.VariantText(alarm.Label))
+    builder.Add(sinty.VariantBool(alarm.Enabled))
+    builder.End()
+}
+
+/// Gives the alarms of the clock with one replaced or added.
+fn PutAlarm(alarms sinty.Variant, alarm RadioAlarm) sinty.Variant {
+    var builder = sinty.NewVariantBuilder(alarmsType())
+    var found = false
+    var at = 0
+    while at < alarms.Len() {
+        const item = alarms.At(at)
+        at += 1
+        if item.At(0).Text() != alarm.Id {
+            builder.Add(item)
+            continue
+        }
+        builder.Add(packedAlarm(alarm))
+        found = true
+    }
+    if !found { builder.Add(packedAlarm(alarm)) }
+    builder.End()
+}
+
+fn DropAlarm(alarms sinty.Variant, id String) sinty.Variant {
+    var builder = sinty.NewVariantBuilder(alarmsType())
+    var at = 0
+    while at < alarms.Len() {
+        const item = alarms.At(at)
+        at += 1
+        if item.At(0).Text() != id { builder.Add(item) }
+    }
+    builder.End()
+}
+
+/// Gives the alarm actions with one tied to a station, or untied when the key is empty, without those of missing alarms.
+fn LinkAlarm(actions sinty.Variant, alarms sinty.Variant, id String, stationKey String) sinty.Variant {
+    var known = texts.NewList()
+    var at = 0
+    while at < alarms.Len() {
+        known.Append(alarms.At(at).At(0).Text())
+        at += 1
+    }
+    var builder = sinty.NewVariantBuilder(actionsType())
+    at = 0
+    while at < actions.Len() {
+        const entry = actions.At(at)
+        at += 1
+        const key = entry.At(0).Text()
+        if key == id || !known.Contains(key) continue
+        builder.Add(entry)
+    }
+    if stationKey != "" && known.Contains(id) {
+        builder.AddEntry(id, sinty.VariantTuple3(
+            sinty.VariantText(AlarmAppId()), sinty.VariantText(AlarmAction()), sinty.VariantText(stationKey)
+        ))
+    }
+    builder.End()
+}
+
+fn LabelFor(stationName String) String { i18n.Fill1(tr("Radio: %s"), stationName) }

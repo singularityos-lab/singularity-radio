@@ -1,0 +1,212 @@
+package main
+
+import radio
+import sinty
+import sinty.collections as col
+import sinty.json as json
+import sit.gio as gio
+import std.bytes
+import std.json as tree
+import std.text
+import texts
+
+struct alarmState {
+    clock Option<gio.Settings>
+    stations col.Map<radio.Station>
+    writing bool
+    problem String
+    listener Option<sinty.Action>
+}
+
+@threadlocal
+var alarms alarmState = alarmState {
+    clock = .None stations = col.NewMap<radio.Station>() writing = false problem = "" listener = .None
+}
+
+/// Opens the alarms of the clock, when it is installed, and calls a handler after each change.
+fn OpenAlarms($changed fn() void) void {
+    const path = radio.DataFile("alarm-stations.json")
+    var clock = openClock()
+    var pending Option<sinty.Action> = .Some(sinty.NewAction($changed))
+    var stations Option<col.Map<radio.Station>> = .Some(loadStations(path))
+    match clock {
+        Some(settings): {
+            discard sinty.OnSettingsChanged(settings, fn(key String) void {
+                const writing = alarms.With(fn(state alarmState) bool { state.writing })
+                if !writing && (key == "alarms" || key == "alarm-actions") { alarmsChanged() }
+            })
+        }
+        None: {}
+    }
+    alarms.Edit(fn(&state alarmState) void capture(&clock, &pending, &stations) {
+        state.clock = replace clock with .None
+        state.listener = replace pending with .None
+        const loaded = replace stations with .None else { return }
+        state.stations = $loaded
+    })
+}
+
+fn openClock() Option<gio.Settings> {
+    const schema = gio.SettingsSchemaLookup("dev.sinty.clock") else { return .None }
+    if !schema.HasKey("alarms") || !schema.HasKey("alarm-actions") return .None
+    .Some(gio.NewSettings("dev.sinty.clock"))
+}
+
+fn clonedAction(listener Option<sinty.Action>) Option<sinty.Action> {
+    match listener {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn alarmsChanged() void {
+    const listener = alarms.With(fn(state alarmState) Option<sinty.Action> {
+        clonedAction(state.listener)
+    })
+    const changed = listener else { return }
+    changed.Call()
+}
+
+fn clockSettings() Option<gio.Settings> {
+    alarms.With(fn(state alarmState) Option<gio.Settings> {
+        match state.clock {
+            Some(found): .Some(found.Share())
+            None: .None
+        }
+    })
+}
+
+fn clockValue(clock gio.Settings, key String) sinty.Variant {
+    const value = sinty.SettingsValue(clock, key) else { sinty.VariantStrings(texts.NewList()) }
+    value
+}
+
+/// Tells whether the clock that rings the alarms is installed.
+fn AlarmsAvailable() bool { clockSettings().IsSome() }
+
+fn AlarmProblem() String { alarms.With(fn(state alarmState) String { text.Copy(state.problem) }) }
+
+fn setProblem(problem String) void {
+    alarms.Edit(fn(&state alarmState) void capture(problem) { state.problem = text.Copy(problem) })
+}
+
+fn RadioAlarms() col.Vec<radio.RadioAlarm> {
+    const clock = clockSettings() else { return col.NewVec<radio.RadioAlarm>() }
+    radio.ReadAlarms(clockValue(clock, "alarms"), clockValue(clock, "alarm-actions"))
+}
+
+/// The station an alarm plays, as it was when the alarm was saved.
+fn AlarmStation(key String) Option<radio.Station> {
+    alarms.With(fn(state alarmState) Option<radio.Station> capture(key) { col.Get(state.stations, key) })
+}
+
+/// Saves an alarm that plays a station.
+fn SaveAlarm($alarm radio.RadioAlarm, station radio.Station) bool {
+    const clock = clockSettings() else { return false }
+    var saved = alarm
+    if saved.Id == "" { saved.Id = gio.UuidStringRandom() }
+    saved.StationKey = station.Key()
+    saved.Label = radio.LabelFor(station.Name)
+    alarms.Edit(fn(&state alarmState) void capture(station) { state.stations.Set(station.Key(), station.Clone()) })
+    const list = radio.PutAlarm(clockValue(clock, "alarms"), saved)
+    const actions = radio.LinkAlarm(clockValue(clock, "alarm-actions"), list, saved.Id, saved.StationKey)
+    commitAlarms(clock, list, actions)
+    saveStations()
+    discard WakeClock()
+    true
+}
+
+fn EnableAlarm(alarm radio.RadioAlarm, on bool) void {
+    const clock = clockSettings() else { return }
+    var changed = alarm.Clone()
+    changed.Enabled = on
+    commitAlarms(clock, radio.PutAlarm(clockValue(clock, "alarms"), changed), clockValue(clock, "alarm-actions"))
+    if on { discard WakeClock() }
+}
+
+fn RemoveAlarm(alarm radio.RadioAlarm) void {
+    const clock = clockSettings() else { return }
+    const list = radio.DropAlarm(clockValue(clock, "alarms"), alarm.Id)
+    commitAlarms(clock, list, radio.LinkAlarm(clockValue(clock, "alarm-actions"), list, alarm.Id, ""))
+    saveStations()
+}
+
+fn commitAlarms(clock gio.Settings, list sinty.Variant, actions sinty.Variant) void {
+    alarms.Edit(fn(&state alarmState) void { state.writing = true })
+    clock.Delay()
+    discard sinty.SetSettingsValue(clock, "alarm-actions", actions)
+    discard sinty.SetSettingsValue(clock, "alarms", list)
+    clock.Apply()
+    alarms.Edit(fn(&state alarmState) void { state.writing = false })
+    alarmsChanged()
+}
+
+fn clockProgram() String {
+    match gio.NewDesktopAppInfo("dev.sinty.clock.desktop") {
+        Some(app): {
+            const program = app.GetExecutable() else { "" }
+            if gio.PathIsAbsolute(program) && gio.FileTest(program, gio.FileTestIsExecutable()) return program
+        }
+        None: {}
+    }
+    gio.FindProgramInPath("singularity-clock")
+}
+
+/// Starts the clock in the background so its alarms ring.
+fn WakeClock() bool {
+    const program = clockProgram()
+    if program == "" {
+        setProblem(tr("The alarm needs Clock, which is not installed."))
+        return false
+    }
+    var command = texts.NewList()
+    command.Append($program)
+    command.Append("--background")
+    match sinty.SpawnSilenced(command) {
+        Ok(_): {
+            setProblem("")
+            return true
+        }
+        Err(problem): {
+            setProblem(problem)
+            return false
+        }
+    }
+}
+
+fn loadStations(path String) col.Map<radio.Station> {
+    var stations = col.NewMap<radio.Station>()
+    const data = gio.FileGetContents(path) else { return stations }
+    const source = data.Text() else { return stations }
+    const root = tree.Parse(source) else problem {
+        setProblem(json.ErrorText(source, problem))
+        return stations
+    }
+    radio.ParseStations($root).Each(fn(at i32, station radio.Station) void capture(&stations) {
+        discard at
+        stations.Set(station.Key(), station.Clone())
+    })
+    stations
+}
+
+fn saveStations() void {
+    var used = texts.NewList()
+    RadioAlarms().Each(fn(at i32, alarm radio.RadioAlarm) void capture(&used) {
+        discard at
+        used.Append(text.Copy(alarm.StationKey))
+    })
+    var writer = json.NewWriter(false)
+    writer.BeginArray()
+    alarms.With(fn(state alarmState) void capture(&writer, used) {
+        state.stations.Each(fn(key String, station radio.Station) void capture(&writer, used) {
+            if used.Contains(key) { station.WriteJson(&writer) }
+        })
+    })
+    writer.EndArray()
+    const path = radio.DataFile("alarm-stations.json")
+    discard gio.MkdirWithParents(gio.PathDirname(path), 448)
+    match gio.FileSetContents(path, bytes.FromText(writer.Text())) {
+        Ok: {}
+        Err(problem): { setProblem(text.Copy(problem.Message)) }
+    }
+}

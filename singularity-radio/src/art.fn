@@ -1,0 +1,331 @@
+package main
+
+import radio
+import reals
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.bytes
+import std.format
+import std.text
+import texts
+
+fn iconLimit() u64 { 2097152 }
+
+fn iconParallel() i32 { 6 }
+
+/// Seconds an icon stays fresh.
+fn iconAge() i64 { 2592000 }
+
+/// Seconds before a failed icon is tried again.
+fn iconRetry() i64 { 86400 }
+
+struct iconWaiters {
+    callbacks col.Vec<sinty.Callback<Option<sit.Texture>>>
+}
+
+struct iconState {
+    folder String
+    memory col.Map<sit.Texture>
+    failed col.Map<bool>
+    waiting col.Map<iconWaiters>
+    running i32
+    queue texts.List
+}
+
+@threadlocal
+var icons iconState = iconState {
+    folder = "" memory = col.NewMap<sit.Texture>() failed = col.NewMap<bool>() waiting = col.NewMap<iconWaiters>()
+    running = 0 queue = texts.NewList()
+}
+
+fn OpenIcons() void {
+    const folder = gio.BuildFilename(gio.XdgUserCacheDir(), "singularity-radio/favicons")
+    discard gio.MkdirWithParents(folder, 448)
+    icons.Edit(fn(&state iconState) void capture(folder) { state.folder = text.Copy(folder) })
+}
+
+fn iconPath(url String) String {
+    const folder = icons.With(fn(state iconState) String { text.Copy(state.folder) })
+    gio.BuildFilename(folder, gio.ComputeChecksumForString(.Sha256, texts.Trim(url)))
+}
+
+/// The file an icon is kept in, empty while there is none.
+fn CachedIcon(url String) String {
+    if texts.Trim(url) == "" return ""
+    const path = iconPath(url)
+    const stamp = sinty.ReadFileStamp(path) else { return "" }
+    const result = if stamp.Size > 0 { path } else { "" }
+    result
+}
+
+/// The icon of an address when it is already loaded.
+fn PeekIcon(url String) Option<sit.Texture> {
+    const key = texts.Trim(url)
+    icons.With(fn(state iconState) Option<sit.Texture> capture(key) {
+        var found Option<sit.Texture> = .None
+        discard state.memory.Visit(key, fn(texture sit.Texture) void capture(&found) { found = .Some(texture) })
+        found
+    })
+}
+
+fn decodeIcon(data bytes.Bytes) Option<sinty.ScaledImage> {
+    const source = sit.NewTextureFromBytes(data) else { return .None }
+    const width = source.GetWidth()
+    const height = source.GetHeight()
+    if width < 8 || height < 8 return .None
+    const longest = if width > height { width } else { height }
+    const across = if longest > 256 { 256 } else { width }
+    const down = if longest > 256 { 256 } else { height }
+    const image = sinty.DecodeScaledImage(data, across, down) else { return .None }
+    .Some(image)
+}
+
+/// What the cache holds for an icon.
+enum keptIcon {
+    Fresh(sinty.ScaledImage)
+    Failed
+    Missing
+}
+
+fn readKeptIcon(path String) keptIcon {
+    const stamp = sinty.ReadFileStamp(path) else { return .Missing }
+    const age = gio.GetRealTime() / 1000000 - stamp.Seconds
+    if stamp.Size == 0 return if age < iconRetry() { .Failed } else { .Missing }
+    if age >= iconAge() return .Missing
+    const data = gio.FileGetContents(path) else { return .Missing }
+    const image = decodeIcon(data) else { return .Missing }
+    .Fresh(image)
+}
+
+fn downloadIcon(url String, path String) Option<sinty.ScaledImage> {
+    const image = fetchIcon(url, path)
+    if image.IsNone() { discard gio.FileSetContents(path, bytes.FromText("")) }
+    image
+}
+
+fn fetchIcon(url String, path String) Option<sinty.ScaledImage> {
+    const created = sinty.NewHttpRequest("GET", url, bytes.FromText(""), 15, iconLimit()) else { return .None }
+    var request = created
+    request.SetHeader("User-Agent", radio.UserAgent()) else { return .None }
+    request.SetHeader("Accept", "image/*") else { return .None }
+    const response = sinty.HttpExchange($request) else { return .None }
+    if response.Status != 200 return .None
+    const image = decodeIcon(response.Body) else { return .None }
+    discard gio.FileSetContents(path, response.Body)
+    .Some(image)
+}
+
+/// Loads an icon and hands it over, or nothing when it cannot be had.
+fn LoadIcon(address String, $done fn(Option<sit.Texture>) void) void {
+    const url = texts.Trim(address)
+    if !text.StartsWith(url, "http://") && !text.StartsWith(url, "https://") {
+        done(.None)
+        return
+    }
+    const loaded = PeekIcon(url)
+    if loaded.IsSome() || icons.With(fn(state iconState) bool capture(url) { state.failed.Has(url) }) {
+        done(loaded)
+        return
+    }
+    var pending Option<sinty.Callback<Option<sit.Texture>>> = .Some(sinty.NewCallback<Option<sit.Texture>>($done))
+    const first = icons.Edit(fn(&state iconState) bool capture(url, &pending) {
+        const callback = replace pending with .None else { return false }
+        const fresh = !state.waiting.Has(url)
+        if fresh { state.waiting.Set(url, iconWaiters { callbacks = col.NewVec<sinty.Callback<Option<sit.Texture>>>() }) }
+        var held Option<sinty.Callback<Option<sit.Texture>>> = .Some($callback)
+        discard state.waiting.Edit(url, fn(&waiters iconWaiters) void capture(&held) {
+            const added = replace held with .None else { return }
+            waiters.callbacks.Push($added)
+        })
+        fresh
+    })
+    if !first return
+    const path = iconPath(url)
+    const known = text.Copy(url)
+    discard sinty.RunWithResult<keptIcon>(
+        fn() keptIcon capture($path) { readKeptIcon(path) },
+        fn(kept keptIcon) void capture($known) {
+            match kept {
+                Fresh(image): { finishIcon(known, textureOf(image)) }
+                Failed: { finishIcon(known, .None) }
+                Missing: {
+                    if !sinty.NetworkAvailable() {
+                        finishIcon(known, .None)
+                        return
+                    }
+                    icons.Edit(fn(&state iconState) void capture(known) { state.queue.Append(text.Copy(known)) })
+                    startDownloads()
+                }
+            }
+        }
+    )
+}
+
+fn textureOf(image sinty.ScaledImage) Option<sit.Texture> {
+    const texture = sinty.ScaledImageTexture(image) else { return .None }
+    .Some(texture)
+}
+
+fn startDownloads() void {
+    while true {
+        const next = icons.Edit(fn(&state iconState) String {
+            if state.running >= iconParallel() || state.queue.Len() == 0 return ""
+            state.running += 1
+            const url = state.queue.At(0)
+            state.queue = state.queue.WithoutAt(0)
+            url
+        })
+        if next == "" return
+        downloadNext(next)
+    }
+}
+
+fn downloadNext(url String) void {
+    const address = text.Copy(url)
+    const path = iconPath(url)
+    const known = text.Copy(url)
+    discard sinty.RunWithResult<Option<sinty.ScaledImage>>(
+        fn() Option<sinty.ScaledImage> capture($address, $path) { downloadIcon(address, path) },
+        fn(image Option<sinty.ScaledImage>) void capture($known) {
+            icons.Edit(fn(&state iconState) void { state.running -= 1 })
+            match image {
+                Some(found): { finishIcon(known, textureOf(found)) }
+                None: { finishIcon(known, .None) }
+            }
+            startDownloads()
+        }
+    )
+}
+
+fn finishIcon(url String, texture Option<sit.Texture>) void {
+    const waiters = icons.Edit(fn(&state iconState) Option<iconWaiters> capture(url, texture) {
+        match texture {
+            Some(found): { state.memory.Set(url, found) }
+            None: { state.failed.Set(url, true) }
+        }
+        state.waiting.Remove(url)
+    })
+    const found = waiters else { return }
+    found.callbacks.Each(fn(at i32, callback sinty.Callback<Option<sit.Texture>>) void capture(texture) {
+        discard at
+        callback.Call(texture)
+    })
+}
+
+struct artState {
+    url String
+    texture Option<sit.Texture>
+}
+
+@threadlocal
+var arts col.Map<artState> = col.NewMap<artState>()
+
+@threadlocal
+var artSerial u64 = 0
+
+/// The picture of a station: its icon, or the one of the app.
+struct StationArt {
+    Widget sinty.CustomWidget
+    serial u64
+
+    /// Shows the icon of a station.
+    fn ShowStation(self, station radio.Station) void {
+        const next = texts.Trim(station.Favicon)
+        const key = format.U64(self.serial)
+        const shown = arts.With(fn(all col.Map<artState>) bool capture(key, next) {
+            var same = false
+            discard all.Visit(key, fn(state artState) void capture(&same, next) {
+                same = state.url == next && (next == "" || state.texture.IsSome())
+            })
+            same
+        })
+        if shown return
+        const loaded = PeekIcon(next)
+        arts.Edit(fn(&all col.Map<artState>) void capture(key, next, loaded) {
+            all.Set(key, artState { url = text.Copy(next) texture = loaded })
+        })
+        self.Widget.Redraw()
+        if next == "" || loaded.IsSome() return
+        const widget = self.Widget
+        const wanted = text.Copy(next)
+        LoadIcon(next, fn(texture Option<sit.Texture>) void capture($key, $wanted, widget) {
+            const taken = arts.Edit(fn(&all col.Map<artState>) bool capture(key, wanted, texture) {
+                var current = false
+                discard all.Edit(key, fn(&state artState) void capture(&current, wanted, texture) {
+                    if state.url != wanted return
+                    state.texture = texture
+                    current = true
+                })
+                current
+            })
+            if taken { widget.Redraw() }
+        })
+    }
+}
+
+fn NewStationArt(size i32) StationArt {
+    const serial = artSerial.Edit(fn(&last u64) u64 {
+        const next = last + 1
+        last = next
+        next
+    })
+    const key = format.U64(serial)
+    arts.Edit(fn(&all col.Map<artState>) void capture(key) { all.Set(key, artState { url = "" texture = .None }) })
+    const custom = sinty.NewCustomWidget("radio-art")
+    custom.Widget.SetOverflow(.Hidden)
+    custom.Widget.SetAccessibleRole(.Img)
+    custom.OnMeasure(fn(orientation i32, forSize i32) sinty.Measure capture(size) {
+        discard orientation
+        discard forSize
+        sinty.Measure { Minimum = size Natural = size }
+    })
+    const drawn = text.Copy(key)
+    custom.OnDraw(fn(snapshot sinty.Snapshot, width i32, height i32) void capture($drawn, custom, size) {
+        const texture = arts.With(fn(all col.Map<artState>) Option<sit.Texture> capture(drawn) {
+            var found Option<sit.Texture> = .None
+            discard all.Visit(drawn, fn(state artState) void capture(&found) { found = state.texture })
+            found
+        })
+        drawArt(snapshot, custom.Widget, texture, size, f64.From(width), f64.From(height))
+    })
+    const gone = text.Copy(key)
+    discard custom.Widget.OnDestroy(fn() void capture($gone) {
+        arts.Edit(fn(&all col.Map<artState>) void capture(gone) { discard all.Remove(gone) })
+    })
+    StationArt { Widget = custom serial = serial }
+}
+
+fn drawArt(snapshot sinty.Snapshot, widget sit.Widget, texture Option<sit.Texture>, size i32, width f64, height f64) void {
+    const side = reals.Smaller(width, height)
+    const left = (width - side) / 2.0
+    const top = (height - side) / 2.0
+    snapshot.PushRoundedClip(left, top, side, side, reals.Larger(4.0, side * 0.18))
+    match texture {
+        Some(found): {
+            snapshot.Fill(sinty.Rgba(1.0, 1.0, 1.0, 1.0), left, top, side, side)
+            const across = side / f64.From(found.GetWidth())
+            const down = side / f64.From(found.GetHeight())
+            const fills = f64.From(found.GetWidth()) >= side * 0.8 && f64.From(found.GetHeight()) >= side * 0.8
+            const scale = if fills { reals.Larger(across, down) } else { reals.Smaller(across, down) }
+            const wide = f64.From(found.GetWidth()) * scale
+            const tall = f64.From(found.GetHeight()) * scale
+            snapshot.Native.AppendScaledTexture(found, .Good, left + (side - wide) / 2.0, top + (side - tall) / 2.0, wide, tall)
+        }
+        None: {
+            const display = sit.DisplayGetDefault() else {
+                snapshot.Pop()
+                return
+            }
+            const theme = sit.IconThemeGetForDisplay(display)
+            const icon = theme.LookupIcon("dev.sinty.radio", [], size, widget.GetScaleFactor(), .None, 0)
+            const inset = side * 0.12
+            snapshot.Save()
+            snapshot.Translate(left + inset, top + inset)
+            snapshot.Paintable(icon, side - inset * 2.0, side - inset * 2.0)
+            snapshot.Restore()
+        }
+    }
+    snapshot.Pop()
+}

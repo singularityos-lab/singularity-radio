@@ -1,0 +1,166 @@
+package radio
+
+import sinty.collections as col
+import sinty.json as json
+import sit.gio as gio
+import std.bytes
+import std.json as tree
+import std.text
+
+/// How many stations the recent list keeps.
+fn RecentLimit() i32 { 30 }
+
+/// The favorite and recent stations, saved after every change.
+struct Library {
+    Favorites col.Vec<Station>
+    Recent col.Vec<Station>
+    Error String
+    path String
+
+    /// Writes the lists; the reason of a failure stays in Error.
+    fn Save(&self) bool {
+        var writer = json.NewWriter(true)
+        writer.BeginObject()
+        writeWhole(&writer, "version", 1)
+        writer.SetMemberName("favorites")
+        writeStations(&writer, self.Favorites)
+        writer.SetMemberName("recent")
+        writeStations(&writer, self.Recent)
+        writer.EndObject()
+        self.Error = writeFile(self.path, writer.Text())
+        self.Error == ""
+    }
+
+    fn IsFavorite(self, station Station) bool { StationIndex(self.Favorites, station.Key()) >= 0 }
+
+    fn Find(self, key String) Option<Station> {
+        const favorite = StationIndex(self.Favorites, key)
+        if favorite >= 0 return .Some(col.At(self.Favorites, favorite))
+        const recent = StationIndex(self.Recent, key)
+        if recent >= 0 return .Some(col.At(self.Recent, recent))
+        .None
+    }
+
+    fn AddFavorite(&self, station Station) void {
+        const at = StationIndex(self.Favorites, station.Key())
+        if at >= 0 { self.Favorites.Put(at, station.Clone()) } else { self.Favorites.Push(station.Clone()) }
+        discard self.Save()
+    }
+
+    fn RemoveFavorite(&self, station Station) void {
+        const at = StationIndex(self.Favorites, station.Key())
+        if at < 0 return
+        discard self.Favorites.RemoveAt(at)
+        discard self.Save()
+    }
+
+    fn ToggleFavorite(&self, station Station) void {
+        if self.IsFavorite(station) { self.RemoveFavorite(station) } else { self.AddFavorite(station) }
+    }
+
+    fn MoveFavorite(&self, station Station, to i32) void {
+        const at = StationIndex(self.Favorites, station.Key())
+        if at < 0 return
+        const item = self.Favorites.RemoveAt(at)
+        self.Favorites.Insert(clamped(to, 0, self.Favorites.Len()), $item)
+        discard self.Save()
+    }
+
+    /// Puts a station first in the recent list and refreshes its favorite.
+    fn Played(&self, station Station) void {
+        const at = StationIndex(self.Recent, station.Key())
+        if at >= 0 { discard self.Recent.RemoveAt(at) }
+        self.Recent.Insert(0, station.Clone())
+        while self.Recent.Len() > RecentLimit() { discard self.Recent.RemoveAt(self.Recent.Len() - 1) }
+        const favorite = StationIndex(self.Favorites, station.Key())
+        if favorite >= 0 && !station.Custom { self.Favorites.Put(favorite, station.Clone()) }
+        discard self.Save()
+    }
+
+    fn ClearRecent(&self) void {
+        self.Recent = col.NewVec<Station>()
+        discard self.Save()
+    }
+
+    fn UpdateStation(&self, station Station) void {
+        const favorite = StationIndex(self.Favorites, station.Key())
+        if favorite >= 0 { self.Favorites.Put(favorite, station.Clone()) }
+        const recent = StationIndex(self.Recent, station.Key())
+        if recent >= 0 { self.Recent.Put(recent, station.Clone()) }
+        discard self.Save()
+    }
+}
+
+fn clamped(value i32, low i32, high i32) i32 {
+    if value < low return low
+    if value > high return high
+    value
+}
+
+/// Gives the place of a station in a list, or -1.
+fn StationIndex(stations col.Vec<Station>, key String) i32 {
+    var found = -1
+    stations.Each(fn(at i32, station Station) void capture(&found, key) {
+        if found < 0 && text.Equal(station.Key(), key) { found = at }
+    })
+    found
+}
+
+fn writeStations(&writer json.Writer, stations col.Vec<Station>) void {
+    writer.BeginArray()
+    stations.Each(fn(at i32, station Station) void capture(&writer) {
+        discard at
+        station.WriteJson(&writer)
+    })
+    writer.EndArray()
+}
+
+/// Writes a file, creating its folder, and gives the reason of a failure.
+fn writeFile(path String, content String) String {
+    discard gio.MkdirWithParents(gio.PathDirname(path), 448)
+    match gio.FileSetContents(path, bytes.FromText(content)) {
+        Ok: ""
+        Err(problem): text.Copy(problem.Message)
+    }
+}
+
+/// Parses a file, or gives the reason it cannot be read.
+fn readFile(path String) Result<tree.Value, String> {
+    const data = gio.FileGetContents(path) else problem { return .Err(text.Copy(problem.Message)) }
+    const source = data.Text() else { return .Err("Invalid UTF-8 encoded text") }
+    parseText(source)
+}
+
+fn parseText(source String) Result<tree.Value, String> {
+    const parsed = tree.Parse(source) else problem { return .Err(json.ErrorText(source, problem)) }
+    .Ok(parsed)
+}
+
+fn listMember(&members json.Members, name String) col.Vec<Station> {
+    const value = members.Take(name) else { return col.NewVec<Station>() }
+    ParseStations($value)
+}
+
+/// The file an installed app keeps under its data folder.
+fn DataFile(name String) String { gio.BuildFilename(gio.XdgUserDataDir(), "singularity/radio/" + name) }
+
+/// Loads the lists saved in a file.
+fn OpenLibrary(path String) Library {
+    var library = Library {
+        Favorites = col.NewVec<Station>() Recent = col.NewVec<Station>() Error = "" path = text.Copy(path)
+    }
+    if !gio.FileTest(path, gio.FileTestExists()) return library
+    const root = readFile(path) else problem {
+        library.Error = problem
+        return library
+    }
+    match root {
+        Object(found): {
+            var members = json.MembersOf($found)
+            library.Favorites = listMember(&members, "favorites")
+            library.Recent = listMember(&members, "recent")
+        }
+        _: {}
+    }
+    library
+}

@@ -1,0 +1,106 @@
+package main
+
+import sit
+
+/// Adds the style of the app to the display.
+fn LoadStyle() void {
+    const display = sit.DisplayGetDefault() else { return }
+    const provider = sit.NewCssProvider()
+    provider.LoadFromString(radioCss())
+    sit.StyleContextAddProviderForDisplay(display, provider, sit.StyleProviderPriorityUser() + 1)
+}
+
+fn radioCss() String {
+    ".radio-page {\n" +
+        "    padding: 0 24px 24px 24px;\n" +
+        "}\n" +
+        "\n" +
+        ".radio-page-title {\n" +
+        "    font-weight: 800;\n" +
+        "    font-size: 22px;\n" +
+        "}\n" +
+        "\n" +
+        ".radio-list {\n" +
+        "    background: transparent;\n" +
+        "}\n" +
+        "\n" +
+        ".radio-list > row {\n" +
+        "    border-radius: 12px;\n" +
+        "    padding: 6px 8px;\n" +
+        "}\n" +
+        "\n" +
+        ".radio-row-name {\n" +
+        "    font-weight: 700;\n" +
+        "}\n" +
+        "\n" +
+        ".radio-row-playing .radio-row-name {\n" +
+        "    color: @accent_color;\n" +
+        "}\n" +
+        "\n" +
+        ".radio-art {\n" +
+        "    border-radius: 10px;\n" +
+        "    background-color: alpha(@window_fg_color, 0.06);\n" +
+        "}\n" +
+        "\n" +
+        ".radio-chip {\n" +
+        "    border-radius: 99px;\n" +
+        "    padding: 4px 12px;\n" +
+        "    background-color: alpha(@window_fg_color, 0.07);\n" +
+        "}\n" +
+        "\n" +
+        ".radio-chip:hover {\n" +
+        "    background-color: alpha(@window_fg_color, 0.12);\n" +
+        "}\n" +
+        "\n" +
+        ".radio-chip-count {\n" +
+        "    font-size: 11px;\n" +
+        "    opacity: 0.65;\n" +
+        "    font-feature-settings: \"tnum\";\n" +
+        "}\n" +
+        "\n" +
+        ".radio-detail-name {\n" +
+        "    font-weight: 800;\n" +
+        "    font-size: 26px;\n" +
+        "}\n" +
+        "\n" +
+        ".radio-bar {\n" +
+        "    padding: 10px 16px;\n" +
+        "    border-top: 1px solid alpha(@window_fg_color, 0.08);\n" +
+        "    background-color: alpha(@window_fg_color, 0.03);\n" +
+        "}\n" +
+        "\n" +
+        ".radio-bar-title {\n" +
+        "    font-weight: 700;\n" +
+        "}\n" +
+        "\n" +
+        ".radio-bar-status {\n" +
+        "    font-size: 13px;\n" +
+        "}\n" +
+        "\n" +
+        ".radio-bar-status.error {\n" +
+        "    color: @error_color;\n" +
+        "}\n" +
+        "\n" +
+        ".radio-bar-info {\n" +
+        "    font-size: 12px;\n" +
+        "    font-feature-settings: \"tnum\";\n" +
+        "}\n" +
+        "\n" +
+        ".radio-play {\n" +
+        "    min-width: 42px;\n" +
+        "    min-height: 42px;\n" +
+        "    padding: 0;\n" +
+        "    border-radius: 99px;\n" +
+        "}\n" +
+        "\n" +
+        ".radio-round {\n" +
+        "    min-width: 34px;\n" +
+        "    min-height: 34px;\n" +
+        "    padding: 0;\n" +
+        "    border-radius: 99px;\n" +
+        "}\n" +
+        "\n" +
+        ".radio-volume {\n" +
+        "    min-width: 110px;\n" +
+        "}\n"
+}

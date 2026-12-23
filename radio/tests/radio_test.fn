@@ -1,0 +1,405 @@
+package radio
+
+import reals
+import sinty
+import sinty.collections as col
+import sit.gio as gio
+import std.bytes
+import std.format
+import std.json as tree
+import std.text
+import texts
+
+fn source(name String) String {
+    const data = gio.FileGetContents("tests/fixtures/" + name) else { return "" }
+    const found = data.Text() else { return "" }
+    text.Copy(found)
+}
+
+fn root(name String) tree.Value {
+    const parsed = tree.Parse(source(name)) else { return tree.Value.Null }
+    parsed
+}
+
+fn folder(name String) String { gio.BuildFilename(gio.GetTmpDir(), name + "-" + gio.UuidStringRandom()) }
+
+fn isText(found Option<String>, wanted String) bool {
+    match found {
+        Some(value): value == wanted
+        None: false
+    }
+}
+
+fn stations() col.Vec<Station> { ParseStations(root("stations.json")) }
+
+test "stations of the directory" {
+    const list = stations()
+    expect(list.Len() == 3)
+    const paradise = col.At(list, 0)
+    expect(paradise.Name == "Radio Paradise Main Mix")
+    expect(paradise.Uuid == "96062a7b-0601-11e8-ae97-52543be04c81")
+    expect(paradise.CountryCode == "US")
+    expect(paradise.Bitrate == 320 && paradise.Votes == 32145 && paradise.Clicks == 1842)
+    expect(paradise.LastCheckOk && !paradise.Hls)
+    const tags = paradise.TagList(0)
+    expect(tags.Len() == 4)
+    expect(tags.At(0) == "eclectic" && tags.At(1) == "rock" && tags.At(2) == "world")
+    expect(paradise.TagList(2).Len() == 2)
+    expect(paradise.FormatQuality() == "AAC 320 kbps")
+    expect(paradise.Location() == "California, The United States Of America")
+    expect(paradise.Subtitle() == "eclectic, rock, world · The United States Of America · AAC 320 kbps")
+    const deejay = col.At(list, 1)
+    expect(deejay.StreamUrl() == "http://example.org/deejay.pls")
+    expect(deejay.FormatQuality() == "")
+    expect(deejay.Votes == 12 && deejay.Clicks == 7)
+    expect(deejay.Hls && !deejay.LastCheckOk)
+    expect(deejay.Subtitle() == "Italy")
+    const unnamed = col.At(list, 2)
+    expect(unnamed.Name == "icecast.example.net")
+    expect(unnamed.Tags == "" && unnamed.Country == "")
+    expect(unnamed.FormatQuality() == "MP3 128 kbps")
+    expect(ParseStations(tree.Value.Null).Len() == 0)
+}
+
+test "a station survives its JSON form" {
+    const station = col.At(stations(), 0)
+    const back = StationFromText(station.ToText()) else {
+        expect(false)
+        return
+    }
+    expect(back.Key() == station.Key())
+    expect(back.Name == station.Name && back.Favicon == station.Favicon && back.Tags == station.Tags)
+    expect(back.Bitrate == 320 && back.Clicks == 1842 && back.CountryCode == "US")
+    var mine = NewStation()
+    mine.Custom = true
+    mine.Url = "https://stream.example.org/live.mp3"
+    mine.Name = "Mine"
+    const again = StationFromText(mine.ToText()) else {
+        expect(false)
+        return
+    }
+    expect(again.Custom && again.Key() == "custom:https://stream.example.org/live.mp3")
+}
+
+test "directory servers" {
+    const names = ParseServers(root("servers.json"))
+    expect(names.Len() == 3)
+    expect(names.At(0) == "de1.api.radio-browser.info")
+    expect(names.At(1) == "nl1.api.radio-browser.info")
+    expect(names.At(2) == "at1.api.radio-browser.info")
+}
+
+test "countries and tags" {
+    const countries = ParseFacets(root("countries.json"), 1)
+    expect(countries.Len() == 2)
+    const first = col.At(countries, 0)
+    expect(first.Name == "Germany" && first.Code == "DE" && first.Count == 5321)
+    const tags = ParseFacets(root("tags.json"), 20)
+    expect(tags.Len() == 2)
+    const second = col.At(tags, 1)
+    expect(second.Name == "jazz" && second.Code == "")
+}
+
+test "a query makes the path of the search" {
+    var query = NewQuery()
+    expect(query.IsEmpty())
+    query.Name = " Jazz & Blues "
+    query.CountryCode = "it"
+    query.Limit = 9999
+    const path = query.ToPath()
+    expect(text.StartsWith(path, "/json/stations/search?"))
+    expect(text.Contains(path, "name=Jazz%20%26%20Blues"))
+    expect(text.Contains(path, "countrycode=IT"))
+    expect(text.Contains(path, "order=clickcount") && text.Contains(path, "reverse=true") && text.Contains(path, "hidebroken=true"))
+    expect(text.Contains(path, "limit=500") && text.Contains(path, "offset=0"))
+    expect(!text.Contains(path, "tag=") && !text.Contains(path, "language="))
+    expect(!query.IsEmpty())
+    var tagged = NewQuery()
+    tagged.Tag = "Drum and Bass"
+    tagged.Offset = 60
+    expect(text.Contains(tagged.ToPath(), "tag=drum%20and%20bass") && text.Contains(tagged.ToPath(), "offset=60"))
+}
+
+test "playlists" {
+    expect(isText(ParsePlaylist(source("playlist.pls")), "http://ice1.example.com:8000/stream"))
+    expect(isText(ParsePlaylist(source("playlist.m3u")), "https://example.com/live.aac"))
+    expect(isText(ParsePlaylist(source("playlist.asx")), "mms://wm.example.com/radio?a=1&b=2"))
+    expect(ParsePlaylist("#EXTM3U\n# nothing here\n").IsNone())
+    expect(ParsePlaylist("").IsNone())
+    expect(IsPlaylistUrl("http://x.org/listen.PLS?sid=1"))
+    expect(IsPlaylistUrl("http://x.org/a.m3u"))
+    expect(!IsPlaylistUrl("http://x.org/a.m3u8"))
+    expect(!IsPlaylistUrl("http://x.org/stream.mp3"))
+}
+
+test "stream titles" {
+    expect(isText(CleanTitle("StreamTitle='Daft Punk - Around the World';StreamUrl='';", ""), "Daft Punk - Around the World"))
+    expect(CleanTitle("StreamTitle='';", "").IsNone())
+    expect(isText(CleanTitle("  Miles Davis -   So What \n", ""), "Miles Davis - So What"))
+    expect(isText(CleanTitle(" - Only Title - ", ""), "Only Title"))
+    expect(CleanTitle("Unknown - Unknown", "").IsNone())
+    expect(CleanTitle("Radio Paradise", "radio paradise").IsNone())
+    const nina = SplitTitle("Nina Simone - Feeling Good")
+    expect(nina.Artist == "Nina Simone" && nina.Track == "Feeling Good")
+    const jingle = SplitTitle("Just a Jingle")
+    expect(jingle.Artist == "" && jingle.Track == "Just a Jingle")
+    const live = SplitTitle("AC-DC - T.N.T. - Live")
+    expect(live.Artist == "AC-DC" && live.Track == "T.N.T. - Live")
+}
+
+test "stream addresses" {
+    expect(IsStreamUrl("HTTPS://a.b/c"))
+    expect(IsStreamUrl("rtsp://a.b/c"))
+    expect(!IsStreamUrl("file:///tmp/x"))
+    expect(!IsStreamUrl("javascript:alert(1)"))
+    expect(HostOf("http://radio.example.com:8000/live") == "radio.example.com")
+    expect(CleanText("\ta\n\n b" + texts.FromCode(7) + "c ") == "a bc")
+}
+
+test "the library keeps favorites and recent stations" {
+    const base = folder("radio-test")
+    const path = gio.BuildFilename(gio.BuildFilename(base, "sub"), "library.json")
+    var library = OpenLibrary(path)
+    expect(library.Favorites.Len() == 0 && library.Recent.Len() == 0)
+    const list = stations()
+    library.AddFavorite(col.At(list, 0))
+    library.AddFavorite(col.At(list, 1))
+    library.AddFavorite(col.At(list, 0))
+    expect(library.Favorites.Len() == 2)
+    var round = 0
+    while round < 9 {
+        library.Played(col.At(list, round % 3))
+        round += 1
+    }
+    expect(library.Recent.Len() == 3)
+    expect(col.At(library.Recent, 0).Key() == col.At(list, 2).Key())
+    library.MoveFavorite(col.At(list, 1), 0)
+    var again = OpenLibrary(path)
+    expect(again.Error == "")
+    expect(again.Favorites.Len() == 2)
+    expect(col.At(again.Favorites, 0).Key() == col.At(list, 1).Key())
+    expect(again.IsFavorite(col.At(list, 0)))
+    expect(!again.IsFavorite(col.At(list, 2)))
+    expect(again.Recent.Len() == 3 && col.At(again.Recent, 2).Key() == col.At(list, 0).Key())
+    expect(again.Find(col.At(list, 2).Key()).IsSome())
+    again.ToggleFavorite(col.At(list, 0))
+    again.ClearRecent()
+    var third = OpenLibrary(path)
+    expect(third.Favorites.Len() == 1 && third.Recent.Len() == 0)
+    var number = 0
+    while number < RecentLimit() + 5 {
+        var station = NewStation()
+        station.Custom = true
+        station.Url = "http://example.com/" + format.I32(number)
+        third.Played(station)
+        number += 1
+    }
+    expect(third.Recent.Len() == RecentLimit())
+    expect(col.At(third.Recent, 0).Url == "http://example.com/" + format.I32(RecentLimit() + 4))
+    discard gio.FileSetContents(path, bytes.FromText("{ not json"))
+    const broken = OpenLibrary(path)
+    expect(broken.Favorites.Len() == 0 && broken.Error != "")
+    discard gio.Unlink(path)
+}
+
+test "a history file" {
+    const entries = ParseHistory(source("history.json")) else {
+        expect(false)
+        return
+    }
+    expect(entries.Len() == 3)
+    const first = col.At(entries, 0)
+    expect(first.Title == "Nina Simone - Feeling Good" && first.StationKey == "jazz" && first.Time == 1767261600)
+    expect(col.At(entries, 1).Station == "Soul Radio")
+    expect(col.At(entries, 2).Title == "Miles Davis - So What")
+    match ParseHistory("{ broken") {
+        Ok(_): { expect(false) }
+        Err(_): {}
+    }
+    const list = ParseHistory("[]") else { return }
+    expect(list.Len() == 0)
+    const odd = ParseHistory("{\"entries\": {}}") else { return }
+    expect(odd.Len() == 0)
+}
+
+test "the history records songs once" {
+    const path = gio.BuildFilename(folder("radio-history"), "history.json")
+    var history = OpenHistory(path)
+    expect(history.Entries.Len() == 0)
+    expect(history.Record("Daft Punk - Around the World", "Radio One", "one", 100))
+    expect(!history.Record("Daft Punk - Around the World", "Radio One", "one", 101))
+    expect(!history.Record("  daft punk -  around the world ", "Radio One", "one", 102))
+    expect(history.Record("Daft Punk - Around the World", "Radio Two", "two", 103))
+    expect(history.Record("Daft Punk - Around the World", "Radio One", "one", 104))
+    expect(!history.Record("   ", "Radio One", "one", 105))
+    expect(history.Entries.Len() == 3)
+    expect(col.At(history.Entries, 0).Time == 104 && col.At(history.Entries, 1).StationKey == "two")
+    const again = OpenHistory(path)
+    expect(again.Entries.Len() == 3 && col.At(again.Entries, 0).Title == "Daft Punk - Around the World")
+    var number = 0
+    while number < HistoryLimit() + 20 {
+        discard history.Record("Song " + format.I32(number), "Radio One", "one", 200 + i64.From(number))
+        number += 1
+    }
+    expect(history.Entries.Len() == HistoryLimit())
+    expect(col.At(history.Entries, 0).Title == "Song " + format.I32(HistoryLimit() + 19))
+    var capped = OpenHistory(path)
+    expect(capped.Entries.Len() == HistoryLimit())
+    capped.Remove(col.At(capped.Entries, 0))
+    expect(OpenHistory(path).Entries.Len() == HistoryLimit() - 1)
+    capped.Clear()
+    expect(OpenHistory(path).Entries.Len() == 0)
+    discard gio.FileSetContents(path, bytes.FromText("{ not json"))
+    const broken = OpenHistory(path)
+    expect(broken.Entries.Len() == 0 && broken.Error != "")
+    discard gio.Unlink(path)
+}
+
+test "search engines" {
+    expect(SearchUrl("duckduckgo", "AC/DC - T.N.T. & Co") == "https://duckduckgo.com/?q=AC%2FDC%20-%20T.N.T.%20%26%20Co")
+    expect(SearchUrl("google", "Café") == "https://www.google.com/search?q=Caf%C3%A9")
+    expect(text.StartsWith(SearchUrl("unknown", "a"), "https://duckduckgo.com/"))
+    expect(SearchUrl("ecosia", " x ") == "https://www.ecosia.org/search?q=x")
+}
+
+fn minute() i64 { second() * 60 }
+
+test "a timer in minutes" {
+    var timer = NewSleepTimer()
+    const start = second() * 1000
+    timer.StartMinutes(15, start)
+    expect(timer.Active() && sleepModeNumber(timer.Mode) == 1)
+    expect(timer.Remaining(start) == 900)
+    expect(!timer.Update(start + minute() * 10))
+    expect(timer.Level == 1.0)
+    expect(timer.Remaining(start + minute() * 10) == 300)
+    expect(!timer.Update(start + minute() * 15 - second() * 15))
+    expect(reals.Abs(timer.Level - 0.5) < 0.001)
+    expect(!timer.Update(start + minute() * 15 - 1))
+    expect(timer.Level > 0.0 && timer.Level < 0.001)
+    expect(timer.Update(start + minute() * 15))
+    timer.Settle()
+    expect(!timer.Active() && timer.Level == 1.0)
+    expect(!timer.Update(start + minute() * 16))
+    timer.StartMinutes(30, start)
+    expect(timer.Cancel())
+    expect(!timer.Active() && !timer.Update(start + minute() * 31))
+    timer.StartMinutes(0, start)
+    expect(timer.Remaining(start) == 60)
+}
+
+test "a timer that ends with the song" {
+    var timer = NewSleepTimer()
+    expect(!timer.StartEndOfSong(""))
+    expect(!timer.Active())
+    expect(timer.StartEndOfSong("Artist - Song"))
+    const at = second() * 50
+    expect(timer.Remaining(at) == -1)
+    expect(!timer.Update(at + minute() * 60))
+    expect(!timer.SongChanged("Artist - Song", at))
+    expect(!timer.Update(at + minute() * 60))
+    expect(timer.SongChanged("Next - Song", at))
+    expect(timer.Remaining(at) == SongFadeSeconds())
+    expect(!timer.Update(at + second()))
+    expect(timer.Level < 1.0 && timer.Level > 0.5)
+    expect(timer.Update(at + i64.From(SongFadeSeconds()) * second()))
+    expect(!timer.Active())
+    expect(FadeLevel(second() * 40, 30) == 1.0)
+    expect(FadeLevel(0, 30) == 0.0)
+    expect(FormatRemaining(65) == "1:05" && FormatRemaining(3725) == "1:02:05" && FormatRemaining(-3) == "0:00")
+}
+
+test "a timer moves to another device" {
+    var timer = NewSleepTimer()
+    timer.StartMinutes(30, gio.GetMonotonicTime())
+    var other = NewSleepTimer()
+    other.RestoreState(timer.SaveState())
+    const left = other.Remaining(gio.GetMonotonicTime())
+    expect(other.Active() && left > 1795 && left <= 1801)
+    other.RestoreState(NewSleepTimer().SaveState())
+    expect(!other.Active())
+}
+
+fn clockAlarm(id String, hour i32, minute i32, days u32, label String, enabled bool) RadioAlarm {
+    RadioAlarm { Id = text.Copy(id) Hour = hour Minute = minute Days = days Label = text.Copy(label) Enabled = enabled StationKey = "" }
+}
+
+fn clockAlarms() sinty.Variant {
+    var alarms = sinty.NewVariantBuilder("a(siiusb)")
+    alarms.Add(packedAlarm(clockAlarm("plain", 6, 30, 0, "Gym", true)))
+    alarms.Add(packedAlarm(clockAlarm("radio1", 7, 15, Weekdays(), "Radio: Jazz FM", true)))
+    alarms.Add(packedAlarm(clockAlarm("other", 8, 0, 0, "Other app", false)))
+    alarms.End()
+}
+
+fn clockAction(app String, run String, target String) sinty.Variant {
+    sinty.VariantTuple3(sinty.VariantText(app), sinty.VariantText(run), sinty.VariantText(target))
+}
+
+fn clockActions() sinty.Variant {
+    var actions = sinty.NewVariantBuilder("a{s(sss)}")
+    actions.AddEntry("radio1", clockAction("dev.sinty.radio", "play-station", "jazz"))
+    actions.AddEntry("other", clockAction("dev.sinty.other", "go", "x"))
+    actions.AddEntry("gone", clockAction("dev.sinty.radio", "play-station", "soul"))
+    actions.End()
+}
+
+fn appOf(actions sinty.Variant, id String) String {
+    const found = actions.Lookup(id) else { return "" }
+    found.At(0).Text() + " " + found.At(1).Text() + " " + found.At(2).Text()
+}
+
+test "alarms of the clock" {
+    const list = ReadAlarms(clockAlarms(), clockActions())
+    expect(list.Len() == 1)
+    const first = col.At(list, 0)
+    expect(first.Id == "radio1" && first.Hour == 7 && first.Minute == 15 && first.Days == Weekdays())
+    expect(first.StationKey == "jazz" && first.Enabled)
+    expect(ReadAlarms(sinty.VariantText("x"), clockActions()).Len() == 0)
+    var added = clockAlarm("radio2", 5, 45, Weekends(), LabelFor("Soul Radio"), true)
+    added.StationKey = "soul"
+    var alarms = PutAlarm(clockAlarms(), added)
+    expect(alarms.Len() == 4)
+    var actions = LinkAlarm(clockActions(), alarms, added.Id, added.StationKey)
+    expect(appOf(actions, "radio2") == "dev.sinty.radio play-station soul")
+    expect(appOf(actions, "gone") == "")
+    expect(appOf(actions, "other") == "dev.sinty.other go x")
+    const both = ReadAlarms(alarms, actions)
+    expect(both.Len() == 2)
+    expect(col.At(both, 0).Id == "radio2" && col.At(both, 0).Label == "Radio: Soul Radio")
+    added.Hour = 9
+    added.Enabled = false
+    alarms = PutAlarm(alarms, added)
+    expect(alarms.Len() == 4)
+    const moved = col.At(ReadAlarms(alarms, actions), 1)
+    expect(moved.Id == "radio2" && moved.Hour == 9 && !moved.Enabled)
+    alarms = DropAlarm(alarms, "radio1")
+    actions = LinkAlarm(actions, alarms, "radio1", "")
+    expect(alarms.Len() == 3)
+    expect(appOf(actions, "radio1") == "")
+    const left = ReadAlarms(alarms, actions)
+    expect(left.Len() == 1 && col.At(left, 0).Id == "radio2")
+    expect(appOf(LinkAlarm(actions, alarms, "missing", "jazz"), "missing") == "")
+}
+
+fn ringIs(ring Option<gio.DateTime>, month i32, day i32, hour i32, minute i32) bool {
+    match ring {
+        Some(at): at.GetMonth() == month && at.GetDayOfMonth() == day && at.GetHour() == hour && at.GetMinute() == minute
+        None: false
+    }
+}
+
+test "alarm days" {
+    expect(DescribeDays(0) == "Once")
+    expect(DescribeDays(EveryDay()) == "Every day")
+    expect(DescribeDays(Weekdays()) == "Weekdays")
+    expect(DescribeDays(Weekends()) == "Weekends")
+    expect(DescribeDays(DayBit(0) | DayBit(3)) == "Mon, Thu")
+    const friday = gio.NewDateTimeLocal(2026, 9, 25, 8, 0, 0.0) else {
+        expect(false)
+        return
+    }
+    expect(ringIs(NextRing(7, 0, Weekdays(), friday), 9, 28, 7, 0))
+    expect(ringIs(NextRing(9, 30, 0, friday), 9, 25, 9, 30))
+    expect(ringIs(NextRing(8, 0, DayBit(4), friday), 10, 2, 8, 0))
+}

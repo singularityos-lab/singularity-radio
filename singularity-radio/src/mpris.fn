@@ -1,0 +1,147 @@
+package main
+
+import radio
+import sinty
+import sinty.media as media
+import sit.gio as gio
+import std.text
+import texts
+
+struct mprisState {
+    remote Option<media.MprisService>
+    art String
+    lastSent String
+    canSwitch bool
+}
+
+@threadlocal
+var mpris mprisState = mprisState { remote = .None art = "" lastSent = "" canSwitch = false }
+
+/// Publishes the player for the media controls of the desktop.
+fn StartMpris($open fn(String) void, $raise fn() void, $quit fn() void) void {
+    const identity = media.MprisIdentity {
+        Identity = tr("Radio")
+        DesktopEntry = "dev.sinty.radio"
+        CanRaise = true
+        UriSchemes = texts.Split("http,https", 44)
+        MimeTypes = texts.Split("audio/mpeg,audio/aac,audio/ogg,application/ogg,audio/x-scpls,audio/x-mpegurl", 44)
+        Modes = true
+    }
+    const started = media.NewMprisService(
+        "singularity-radio",
+        $identity,
+        fn(name String) Option<sinty.Variant> { mprisValue(name) },
+        fn(name String, value sinty.Variant) void { if name == "Volume" { SetPlayerVolume(value.Double()) } },
+        fn(command media.MprisCommand) void capture($open) {
+            match command {
+                OpenUri(uri): { open(uri) }
+                _: { runCommand(command) }
+            }
+        },
+        fn(command media.MprisCommand) void capture($raise, $quit) {
+            match command {
+                Raise: { raise() }
+                Quit: { quit() }
+                _: {}
+            }
+        }
+    )
+    const found = started else problem {
+        gio.Warning("singularity-radio", "radio: MPRIS could not be registered: " + problem)
+        return
+    }
+    var held Option<media.MprisService> = .Some($found)
+    mpris.Edit(fn(&state mprisState) void capture(&held) { state.remote = replace held with .None })
+}
+
+fn StopMpris() void { mpris.Edit(fn(&state mprisState) void { state.remote = .None }) }
+
+fn runCommand(command media.MprisCommand) void {
+    match command {
+        Next: { StepStation(1) }
+        Previous: { StepStation(-1) }
+        Pause: { PausePlayer() }
+        PlayPause: { if PlayerActive() { PausePlayer() } else { ResumeRadio() } }
+        Stop: { StopPlayer() }
+        Play: { ResumeRadio() }
+        _: {}
+    }
+}
+
+/// Sets the picture and whether there are stations to switch to, then announces what changed.
+fn RefreshMpris(art String, canSwitch bool) void {
+    mpris.Edit(fn(&state mprisState) void capture(art, canSwitch) {
+        state.art = text.Copy(art)
+        state.canSwitch = canSwitch
+    })
+    const canPlay = CurrentStation().IsSome()
+    const signature = mprisMetadata().PrintPlain() + "|" + playbackStatus() + (if canPlay { "|true" } else { "|false" }) +
+        (if canSwitch { "|true" } else { "|false" })
+    const repeated = mpris.Edit(fn(&state mprisState) bool capture(signature) {
+        const same = state.lastSent == signature
+        state.lastSent = text.Copy(signature)
+        same
+    })
+    if repeated return
+    media.EmitMprisProperties(
+        texts.Split("Metadata,PlaybackStatus,CanPlay,CanPause,CanGoNext,CanGoPrevious", 44),
+        fn(name String) Option<sinty.Variant> { mprisValue(name) }
+    )
+}
+
+fn AnnounceMprisVolume() void {
+    media.EmitMprisProperties(texts.Split("Volume", 44), fn(name String) Option<sinty.Variant> { mprisValue(name) })
+}
+
+fn playbackStatus() String {
+    if PlayerActive() return "Playing"
+    if phaseIs(.Paused) return "Paused"
+    "Stopped"
+}
+
+fn mprisValue(name String) Option<sinty.Variant> {
+    if name == "PlaybackStatus" return .Some(sinty.VariantText(playbackStatus()))
+    if name == "LoopStatus" return .Some(sinty.VariantText("None"))
+    if name == "Shuffle" || name == "CanSeek" return .Some(sinty.VariantBool(false))
+    if name == "Rate" || name == "MinimumRate" || name == "MaximumRate" return .Some(sinty.VariantDouble(1.0))
+    if name == "Volume" return .Some(sinty.VariantDouble(PlayerVolume()))
+    if name == "Position" return .Some(sinty.VariantInt64(0))
+    if name == "CanControl" return .Some(sinty.VariantBool(true))
+    if name == "Metadata" return .Some(mprisMetadata())
+    if name == "CanPlay" || name == "CanPause" return .Some(sinty.VariantBool(CurrentStation().IsSome()))
+    if name == "CanGoNext" || name == "CanGoPrevious" {
+        return .Some(sinty.VariantBool(mpris.With(fn(state mprisState) bool { state.canSwitch })))
+    }
+    .None
+}
+
+fn oneText(value String) sinty.Variant {
+    var list = texts.NewList()
+    list.Append(text.Copy(value))
+    sinty.VariantStrings(list)
+}
+
+fn mprisMetadata() sinty.Variant {
+    var facts = sinty.NewVariantBuilder("a{sv}")
+    const station = CurrentStation() else {
+        facts.AddEntry("mpris:trackid", sinty.VariantObjectPath(media.MprisNoTrack()))
+        return facts.End()
+    }
+    const number = texts.FormatUnsigned(u64.From(gio.StrHash(station.Key())), 10)
+    facts.AddEntry("mpris:trackid", sinty.VariantObjectPath("/dev/sinty/radio/station/" + number))
+    const playing = NowPlaying()
+    if playing != "" {
+        const parts = radio.SplitTitle(playing)
+        facts.AddEntry("xesam:title", sinty.VariantText(parts.Track))
+        facts.AddEntry("xesam:artist", oneText(if parts.Artist != "" { text.Copy(parts.Artist) } else { text.Copy(station.Name) }))
+    } else {
+        facts.AddEntry("xesam:title", sinty.VariantText(station.Name))
+        const place = station.Location()
+        if place != "" { facts.AddEntry("xesam:artist", oneText(place)) }
+    }
+    facts.AddEntry("xesam:album", sinty.VariantText(station.Name))
+    facts.AddEntry("xesam:url", sinty.VariantText(station.StreamUrl()))
+    const art = mpris.With(fn(state mprisState) String { text.Copy(state.art) })
+    if art != "" { facts.AddEntry("mpris:artUrl", sinty.VariantText(art)) }
+    facts.End()
+}

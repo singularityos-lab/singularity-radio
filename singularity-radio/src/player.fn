@@ -1,0 +1,516 @@
+package main
+
+import radio
+import sinty
+import sinty.collections as col
+import sinty.media as media
+import sit
+import std.format
+import std.text
+import texts
+
+enum PlayState {
+    Stopped
+    Connecting
+    Buffering
+    Playing
+    Paused
+    Failed
+}
+
+fn PlayStateNumber(state PlayState) i32 {
+    match state {
+        Stopped: 0
+        Connecting: 1
+        Buffering: 2
+        Playing: 3
+        Paused: 4
+        Failed: 5
+    }
+}
+
+fn PlayStateOf(number i32) PlayState {
+    if number == 1 return .Connecting
+    if number == 2 return .Buffering
+    if number == 3 return .Playing
+    if number == 4 return .Paused
+    if number == 5 return .Failed
+    .Stopped
+}
+
+/// What changed in the player.
+enum PlayerChange {
+    State
+    Buffer
+    Metadata
+    Volume
+}
+
+struct streamProblem {
+    text String
+    rank i32
+}
+
+struct playerState {
+    playbin Option<media.Element>
+    watch Option<media.BusWatch>
+    station Option<radio.Station>
+    phase PlayState
+    percent i32
+    nowPlaying String
+    streamInfo String
+    failure String
+    volume f64
+    fade f64
+    muted bool
+    wantPlaying bool
+    serial i32
+    stall u32
+    errorTimer u32
+    problem Option<streamProblem>
+    listeners col.Vec<sinty.Callback<PlayerChange>>
+}
+
+@threadlocal
+var player playerState = playerState {
+    playbin = .None watch = .None station = .None phase = .Stopped percent = 0 nowPlaying = "" streamInfo = ""
+    failure = "" volume = 0.8 fade = 1.0 muted = false wantPlaying = false serial = 0 stall = 0 errorTimer = 0
+    problem = .None listeners = col.NewVec<sinty.Callback<PlayerChange>>()
+}
+
+/// Prepares the playback element.
+fn OpenPlayer() void {
+    const playbin = media.NewNamedElement("playbin", "radio") else { return }
+    match media.NewElement("fakesink") {
+        Some(hidden): { discard playbin.SetElement("video-sink", hidden) }
+        None: {}
+    }
+    discard playbin.SetWhole("buffer-duration", 3 * media.MediaSecond())
+    var watch Option<media.BusWatch> = .None
+    match playbin.Bus() {
+        Some(bus): { watch = .Some(media.WatchBus($bus, fn(message media.Message) void { readMessage(message) })) }
+        None: {}
+    }
+    var held Option<media.Element> = .Some($playbin)
+    player.Edit(fn(&state playerState) void capture(&held, &watch) {
+        state.playbin = replace held with .None
+        state.watch = replace watch with .None
+    })
+    applyVolume()
+}
+
+/// Calls a handler after every change of the player.
+fn OnPlayerChange($handler fn(PlayerChange) void) void {
+    var pending Option<sinty.Callback<PlayerChange>> = .Some(sinty.NewCallback<PlayerChange>($handler))
+    player.Edit(fn(&state playerState) void capture(&pending) {
+        const callback = replace pending with .None else { return }
+        state.listeners.Push($callback)
+    })
+}
+
+fn announce(change PlayerChange) void {
+    const handlers = player.With(fn(state playerState) col.Vec<sinty.Callback<PlayerChange>> {
+        var copies = col.NewVec<sinty.Callback<PlayerChange>>()
+        state.listeners.Each(fn(at i32, item sinty.Callback<PlayerChange>) void capture(&copies) {
+            discard at
+            copies.Push(item.Clone())
+        })
+        copies
+    })
+    handlers.Each(fn(at i32, item sinty.Callback<PlayerChange>) void capture(change) {
+        discard at
+        item.Call(change)
+    })
+}
+
+fn sharedElement(element Option<media.Element>) Option<media.Element> {
+    match element {
+        Some(found): .Some(found.Share())
+        None: .None
+    }
+}
+
+fn playbin() Option<media.Element> {
+    player.With(fn(state playerState) Option<media.Element> {
+        sharedElement(state.playbin)
+    })
+}
+
+fn turn(target media.ElementState) bool {
+    const element = playbin() else { return false }
+    element.SetState(target)
+}
+
+/// The station that plays or is cued.
+fn CurrentStation() Option<radio.Station> {
+    player.With(fn(state playerState) Option<radio.Station> {
+        clonedStation(state.station)
+    })
+}
+
+/// The key of the current station, empty without one.
+fn CurrentKey() String {
+    const station = CurrentStation() else { return "" }
+    station.Key()
+}
+
+fn PlayerPhase() PlayState { player.With(fn(state playerState) PlayState { state.phase }) }
+
+fn phaseIs(phase PlayState) bool { PlayStateNumber(PlayerPhase()) == PlayStateNumber(phase) }
+
+fn BufferPercent() i32 { player.With(fn(state playerState) i32 { state.percent }) }
+
+fn NowPlaying() String { player.With(fn(state playerState) String { text.Copy(state.nowPlaying) }) }
+
+fn StreamInfo() String { player.With(fn(state playerState) String { text.Copy(state.streamInfo) }) }
+
+fn PlayerFailure() String { player.With(fn(state playerState) String { text.Copy(state.failure) }) }
+
+fn PlayerVolume() f64 { player.With(fn(state playerState) f64 { state.volume }) }
+
+fn PlayerMuted() bool { player.With(fn(state playerState) bool { state.muted }) }
+
+fn wantsPlaying() bool { player.With(fn(state playerState) bool { state.wantPlaying }) }
+
+fn serial() i32 { player.With(fn(state playerState) i32 { state.serial }) }
+
+/// Tells whether the station plays or is about to.
+fn PlayerActive() bool { phaseIs(.Playing) || phaseIs(.Buffering) || phaseIs(.Connecting) }
+
+fn setPhase(phase PlayState) void {
+    if phaseIs(phase) return
+    player.Edit(fn(&state playerState) void capture(phase) { state.phase = phase })
+    announce(.State)
+}
+
+fn setPercent(percent i32) void {
+    if BufferPercent() == percent return
+    player.Edit(fn(&state playerState) void capture(percent) { state.percent = percent })
+    announce(.Buffer)
+}
+
+fn unit(value f64) f64 {
+    if value < 0.0 return 0.0
+    if value > 1.0 return 1.0
+    value
+}
+
+fn SetPlayerVolume(volume f64) void {
+    player.Edit(fn(&state playerState) void capture(volume) { state.volume = unit(volume) })
+    applyVolume()
+    announce(.Volume)
+}
+
+/// Lowers the volume by a share, for the end of the sleep timer.
+fn SetPlayerFade(fade f64) void {
+    player.Edit(fn(&state playerState) void capture(fade) { state.fade = unit(fade) })
+    applyVolume()
+}
+
+fn SetPlayerMuted(muted bool) void {
+    player.Edit(fn(&state playerState) void capture(muted) { state.muted = muted })
+    applyVolume()
+}
+
+fn applyVolume() void {
+    const element = playbin() else { return }
+    const level = player.With(fn(state playerState) f64 { state.volume * state.fade })
+    discard element.SetReal("volume", level * level * level)
+    discard element.SetFlag("mute", PlayerMuted())
+}
+
+fn takeStation(station radio.Station) void {
+    const same = CurrentKey() == station.Key()
+    player.Edit(fn(&state playerState) void capture(station, same) {
+        state.station = .Some(station.Clone())
+        if !same {
+            state.nowPlaying = ""
+            state.streamInfo = station.FormatQuality()
+        }
+        state.failure = ""
+        state.wantPlaying = true
+    })
+}
+
+/// Plays a station from the address of its stream.
+fn PlayStream(station radio.Station, uri String) void {
+    const element = playbin() else {
+        player.Edit(fn(&state playerState) void capture(station) { state.station = .Some(station.Clone()) })
+        FailPlayer(tr("No audio playback: the GStreamer playbin element is missing."))
+        return
+    }
+    player.Edit(fn(&state playerState) void {
+        state.serial += 1
+        state.problem = .None
+    })
+    takeStation(station)
+    setPercent(0)
+    discard element.SetState(.Null)
+    discard element.SetText("uri", uri)
+    setPhase(.Connecting)
+    announce(.Metadata)
+    if !element.SetState(.Playing) {
+        FailPlayer(tr("Couldn't open the stream."))
+        return
+    }
+    watchStall()
+}
+
+/// Shows a station as paused when there is none.
+fn CueStation(station radio.Station) void {
+    if CurrentStation().IsSome() return
+    player.Edit(fn(&state playerState) void capture(station) {
+        state.station = .Some(station.Clone())
+        state.streamInfo = station.FormatQuality()
+    })
+    setPhase(.Paused)
+    announce(.Metadata)
+}
+
+/// Shows a station as connecting while its address is looked up.
+fn ConnectStation(station radio.Station) void {
+    player.Edit(fn(&state playerState) void { state.serial += 1 })
+    discard turn(.Null)
+    takeStation(station)
+    setPhase(.Connecting)
+    announce(.Metadata)
+}
+
+fn PausePlayer() void {
+    if CurrentStation().IsNone() return
+    player.Edit(fn(&state playerState) void { state.wantPlaying = false })
+    cancelStall()
+    discard turn(.Null)
+    setPhase(.Paused)
+    setPercent(0)
+}
+
+fn StopPlayer() void {
+    cancelStall()
+    discard turn(.Null)
+    player.Edit(fn(&state playerState) void {
+        state.wantPlaying = false
+        state.serial += 1
+        state.station = .None
+        state.nowPlaying = ""
+        state.streamInfo = ""
+        state.failure = ""
+    })
+    setPercent(0)
+    setPhase(.Stopped)
+    announce(.Metadata)
+}
+
+fn FailPlayer(message String) void {
+    cancelStall()
+    discard turn(.Null)
+    player.Edit(fn(&state playerState) void capture(message) {
+        state.wantPlaying = false
+        state.failure = text.Copy(message)
+    })
+    setPhase(.Failed)
+    announce(.Metadata)
+}
+
+/// Gives the playback element back.
+fn ReleasePlayer() void {
+    cancelStall()
+    discard turn(.Null)
+    player.Edit(fn(&state playerState) void {
+        state.watch = .None
+        state.playbin = .None
+    })
+}
+
+struct stallWatch {
+    percent i32
+    idle i32
+}
+
+fn watchStall() void {
+    cancelStall()
+    const mine = serial()
+    var seen = stallWatch { percent = -1 idle = 0 }
+    const timer = sit.AddTimeout(sit.PriorityDefault(), 1000, fn() bool capture(mine, var seen) {
+        if mine != serial() || !wantsPlaying() {
+            forgetStall()
+            return false
+        }
+        const percent = BufferPercent()
+        if phaseIs(.Playing) || percent != seen.percent {
+            seen.percent = percent
+            seen.idle = 0
+            return true
+        }
+        seen.idle += 1
+        if seen.idle < 20 return true
+        forgetStall()
+        FailPlayer(tr("The station is not responding. It may be offline or overloaded."))
+        false
+    })
+    player.Edit(fn(&state playerState) void capture(timer) { state.stall = timer })
+}
+
+fn forgetStall() void { player.Edit(fn(&state playerState) void { state.stall = 0 }) }
+
+fn cancelStall() void {
+    const timer = player.With(fn(state playerState) u32 { state.stall })
+    if timer != 0 { discard sit.RemoveSource(timer) }
+    forgetStall()
+}
+
+fn missingFormat() String { tr("The stream format is not supported. A GStreamer plugin may be missing.") }
+
+fn describeError(domain media.ErrorDomain, code i32, message String) String {
+    match domain {
+        Resource: {
+            if code == 3 return tr("The stream address was not found. The station may have moved.")
+            if code == 5 || code == 9 return tr("Can't read the stream. The station may be offline.")
+            if code == 15 return tr("The station refused the connection.")
+            if code == 4 return tr("The station is busy. Try again later.")
+        }
+        Stream: {
+            if code == 4 return tr("The station sent no playable audio. It may be offline, or its format is not supported.")
+            if code == 6 || code == 5 return missingFormat()
+            if code == 7 || code == 9 return tr("The stream is damaged.")
+        }
+        Core: { if code == 12 return missingFormat() }
+        _: {}
+    }
+    text.Copy(message)
+}
+
+fn errorRank(domain media.ErrorDomain, code i32) i32 {
+    match domain {
+        Resource: 3
+        Core: if code == 12 { 3 } else { 1 }
+        Stream: if code != 1 { 2 } else { 1 }
+        _: 1
+    }
+}
+
+fn rankOf(problem Option<streamProblem>) i32 {
+    match problem {
+        Some(found): found.rank
+        None: 0
+    }
+}
+
+fn reportError(message media.Message) void {
+    const domain = media.ErrorDomainOf(message)
+    const found = message.Problem()
+    const described = describeError(domain, found.Code, found.Text)
+    const rank = errorRank(domain, found.Code)
+    const waiting = player.Edit(fn(&state playerState) bool capture(described, rank) {
+        const known = rankOf(state.problem)
+        if rank > known { state.problem = .Some(streamProblem { text = text.Copy(described) rank = rank }) }
+        state.errorTimer != 0
+    })
+    if waiting return
+    const mine = serial()
+    const timer = sit.AddTimeout(sit.PriorityDefault(), 250, fn() bool capture(mine) {
+        const problem = player.Edit(fn(&state playerState) Option<streamProblem> {
+            state.errorTimer = 0
+            replace state.problem with .None
+        })
+        match problem {
+            Some(worst): { if mine == serial() && wantsPlaying() { FailPlayer(worst.text) } }
+            None: {}
+        }
+        false
+    })
+    player.Edit(fn(&state playerState) void capture(timer) { state.errorTimer = timer })
+}
+
+fn readMessage(message media.Message) void {
+    const name = message.Name()
+    if name == "error" {
+        if wantsPlaying() { reportError(message) }
+        return
+    }
+    if name == "eos" {
+        if wantsPlaying() { FailPlayer(tr("The station stopped broadcasting.")) }
+        return
+    }
+    if name == "buffering" {
+        readBuffering(message.Percent())
+        return
+    }
+    if name == "state-changed" {
+        readState(message)
+        return
+    }
+    if name != "tag" return
+    const tags = message.Tags() else { return }
+    readTags(tags)
+}
+
+fn readBuffering(percent i32) void {
+    setPercent(percent)
+    if !wantsPlaying() return
+    if percent >= 100 {
+        discard turn(.Playing)
+        return
+    }
+    if phaseIs(.Playing) { discard turn(.Paused) }
+    if !phaseIs(.Connecting) || percent > 0 { setPhase(.Buffering) }
+}
+
+fn readState(message media.Message) void {
+    const element = playbin() else { return }
+    if !message.From(element) || message.Source() != "radio" || !wantsPlaying() return
+    match message.NewState() {
+        Playing: {
+            setPercent(100)
+            setPhase(.Playing)
+        }
+        _: {}
+    }
+}
+
+fn tagText(tags media.TagList, tag String) String {
+    const found = tags.Text(tag) else { return "" }
+    found
+}
+
+fn bitrateText(tags media.TagList) String {
+    const nominal = sinty.ParseInt(tagText(tags, "nominal-bitrate"))
+    if nominal > 1000 return format.I32(nominal / 1000) + " kbps"
+    const rate = sinty.ParseInt(tagText(tags, "bitrate"))
+    if rate > 1000 return format.I32((rate + 500) / 1000) + " kbps"
+    ""
+}
+
+fn readTags(tags media.TagList) void {
+    var changed = false
+    match tags.Text("title") {
+        Some(title): { changed = readTitle(title, texts.Trim(tagText(tags, "artist"))) }
+        None: {}
+    }
+    var facts = texts.NewList()
+    const codec = radio.CleanText(tagText(tags, "audio-codec"))
+    if codec != "" { facts.Append($codec) }
+    const rate = bitrateText(tags)
+    if rate != "" { facts.Append($rate) }
+    const joined = texts.Join(facts, " ")
+    if joined != "" && joined != StreamInfo() {
+        player.Edit(fn(&state playerState) void capture(joined) { state.streamInfo = text.Copy(joined) })
+        changed = true
+    }
+    if changed { announce(.Metadata) }
+}
+
+fn readTitle(title String, artist String) bool {
+    const full = if artist != "" && !text.Contains(title, artist) { artist + " - " + texts.Trim(title) } else { text.Copy(title) }
+    const name = match CurrentStation() {
+        Some(station): text.Copy(station.Name)
+        None: ""
+    }
+    const clean = match radio.CleanTitle(full, name) {
+        Some(found): found
+        None: ""
+    }
+    if clean == NowPlaying() return false
+    player.Edit(fn(&state playerState) void capture(clean) { state.nowPlaying = text.Copy(clean) })
+    true
+}

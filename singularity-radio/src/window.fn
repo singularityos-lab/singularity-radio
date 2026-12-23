@@ -1,0 +1,1190 @@
+package main
+
+import keyfile
+import radio
+import reals
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit
+import sit.gio as gio
+import std.bytes
+import std.concurrent
+import std.text
+import texts
+
+/// A page the window can show and go back to.
+struct RadioView implements col.Cloner<RadioView> {
+    Kind String
+    Title String
+    Subtitle String
+    Nav String
+    Query Option<radio.Query>
+    Station Option<radio.Station>
+    Results Option<col.Vec<radio.Station>>
+    More bool
+    Scroll f64
+    Serial i32
+
+    fn Clone(self) RadioView {
+        RadioView {
+            Kind = text.Copy(self.Kind) Title = text.Copy(self.Title) Subtitle = text.Copy(self.Subtitle)
+            Nav = text.Copy(self.Nav) Query = clonedQuery(self.Query) Station = clonedStation(self.Station)
+            Results = clonedStations(self.Results) More = self.More Scroll = self.Scroll Serial = self.Serial
+        }
+    }
+}
+
+fn clonedQuery(query Option<radio.Query>) Option<radio.Query> {
+    match query {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn clonedStation(station Option<radio.Station>) Option<radio.Station> {
+    match station {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn clonedStations(stations Option<col.Vec<radio.Station>>) Option<col.Vec<radio.Station>> {
+    match stations {
+        Some(found): .Some(col.CloneVec<radio.Station>(found))
+        None: .None
+    }
+}
+
+struct stationRow {
+    station radio.Station
+    row sit.ListBoxRow
+    play sit.Button
+    star sit.Button
+}
+
+struct barParts {
+    reveal sit.Revealer
+    art StationArt
+    title sit.Label
+    status sit.Label
+    info sit.Label
+    star sit.Button
+    sleep sit.Button
+    sleepLabel sit.Label
+    play sit.Button
+    mute sit.Button
+    volume sit.Scale
+}
+
+struct windowParts {
+    window sinty.AppWindow
+    stack sit.Stack
+    scroll sit.ScrolledWindow
+    page sit.Box
+    back sit.Button
+    modes sinty.Switcher
+    search sinty.SearchBubble
+    bar barParts
+}
+
+struct windowState {
+    parts Option<windowParts>
+    pane Option<RadioView>
+    past col.Vec<RadioView>
+    serial i32
+    rows col.Vec<stationRow>
+    navigation col.Map<sinty.SidebarRow>
+    facets col.Map<facetList>
+    loading Option<concurrent.CancellationSource>
+    loadFailed bool
+    detailPlay Option<sit.Button>
+    searchMode String
+    searched String
+    searchTimer u32
+    localCode String
+    syncingVolume bool
+    file keyfile.KeyFile
+    saveTimer u32
+    followed bool
+}
+
+@threadlocal
+var ui windowState = windowState {
+    parts = .None pane = .None past = col.NewVec<RadioView>() serial = 0 rows = col.NewVec<stationRow>()
+    navigation = col.NewMap<sinty.SidebarRow>() facets = col.NewMap<facetList>() loading = .None loadFailed = false
+    detailPlay = .None searchMode = "name" searched = "" searchTimer = 0 localCode = "" syncingVolume = false
+    file = keyfile.New() saveTimer = 0 followed = false
+}
+
+fn parts() Option<windowParts> {
+    ui.With(fn(state windowState) Option<windowParts> { state.parts })
+}
+
+/// The window, while it is open.
+fn OpenedWindow() Option<sinty.AppWindow> {
+    const w = parts() else { return .None }
+    .Some(w.window)
+}
+
+fn clonedView(pane Option<RadioView>) Option<RadioView> {
+    match pane {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+/// The key of a station, empty without one.
+fn stationKey(station Option<radio.Station>) String {
+    match station {
+        Some(found): found.Key()
+        None: ""
+    }
+}
+
+fn currentView() Option<RadioView> {
+    ui.With(fn(state windowState) Option<RadioView> {
+        clonedView(state.pane)
+    })
+}
+
+fn viewKind() String {
+    const pane = currentView() else { return "" }
+    text.Copy(pane.Kind)
+}
+
+fn viewNavigation() String {
+    const pane = currentView() else { return "library" }
+    text.Copy(pane.Nav)
+}
+
+/// Tells whether a page is still the one shown.
+fn showsView(serial i32) bool {
+    const pane = currentView() else { return false }
+    pane.Serial == serial
+}
+
+/// Changes the page shown.
+fn editView(change fn(&RadioView) void) void {
+    ui.Edit(fn(&state windowState) void capture(change) {
+        const held = replace state.pane with .None else { return }
+        var shown = held
+        change(&shown)
+        state.pane = .Some($shown)
+    })
+}
+
+fn pastCount() i32 { ui.With(fn(state windowState) i32 { state.past.Len() }) }
+
+fn searchMode() String { ui.With(fn(state windowState) String { text.Copy(state.searchMode) }) }
+
+fn setSearchMode(mode String) void {
+    ui.Edit(fn(&state windowState) void capture(mode) { state.searchMode = text.Copy(mode) })
+}
+
+fn setSearched(value String) void {
+    ui.Edit(fn(&state windowState) void capture(value) { state.searched = text.Copy(value) })
+}
+
+fn localCode() String { ui.With(fn(state windowState) String { text.Copy(state.localCode) }) }
+
+fn stateFile() String { gio.BuildFilename(gio.BuildFilename(gio.XdgUserConfigDir(), "singularity"), "radio.ini") }
+
+/// The country of the locale, as two capital letters.
+fn localeCountry() String {
+    var names = gio.LanguageNames()
+    while true {
+        const name = names.PopFront() else { break }
+        const plain = texts.Split(texts.Split(name, 46).At(0), 64).At(0)
+        const halves = texts.Cut(plain, "_")
+        if halves.Found && halves.Before != "" && text.ByteLen(halves.After) == 2 return gio.AsciiStrup(halves.After)
+    }
+    ""
+}
+
+fn savedText(group String, key String, fallback String) String {
+    ui.With(fn(state windowState) String capture(group, key, fallback) {
+        const value = state.file.String(group, key) else { text.Copy(fallback) }
+        value
+    })
+}
+
+/// Opens the window of the app, or gives back the one that is open.
+fn OpenRadioWindow(host sinty.AppHost) sinty.AppWindow {
+    match OpenedWindow() {
+        Some(open): { return open }
+        None: {}
+    }
+    const opened = keyfile.Open(stateFile(), keyfile.NoFlags())
+    var file = match opened {
+        Ok(found): found
+        Err(_): keyfile.New()
+    }
+    var pending Option<keyfile.KeyFile> = .Some($file)
+    ui.Edit(fn(&state windowState) void capture(&pending) {
+        state.localCode = localeCountry()
+        match replace pending with .None {
+            Some(found): { state.file = $found }
+            None: {}
+        }
+    })
+    const window = host.NewWindow(tr("Radio"), 1080, 740)
+    const sidebar = sinty.NewAppSidebar(220)
+    window.SetSidebar(sidebar.Root)
+    window.SetSidebarVisible(true)
+    buildSidebar(sidebar.Content)
+
+    const stack = sit.NewStack()
+    stack.SetTransitionType(.Crossfade)
+    stack.SetVexpand(true)
+    discard stack.AddNamed(buildWelcome().Root, "welcome")
+    discard stack.AddNamed(buildAlarmsWelcome().Root, "alarms-empty")
+    const page = sit.NewBox(.Vertical, 16)
+    page.AddCssClass("radio-page")
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetVexpand(true)
+    scroll.SetChild(page)
+    sinty.ApplyViewEdge(scroll)
+    discard stack.AddNamed(scroll, "page")
+
+    const bar = buildBar()
+    const content = sit.NewBox(.Vertical, 0)
+    content.Append(stack)
+    content.Append(bar.reveal)
+    window.SetContent(content)
+
+    const back = window.AddBubbleIcon("go-previous-symbolic", tr("Back (Alt+Left)"), fn() void { goBack() })
+    const modes = sinty.NewBubbleSwitcher()
+    modes.AddOption("name", tr("Name"))
+    modes.AddOption("tag", tr("Genre"))
+    modes.AddOption("country", tr("Country"))
+    modes.AddOption("language", tr("Language"))
+    modes.SetActive(searchMode())
+    modes.OnSelected(fn(mode String) void {
+        if mode == searchMode() return
+        setSearchMode(mode)
+        runSearch()
+    })
+    modes.Root.SetVisible(false)
+    window.AddBubbleWidget(modes.Root)
+    const search = window.AddBubbleSearch(tr("Search Stations"), fn(value String) void {
+        discard value
+        scheduleSearch()
+    })
+    discard search.Entry().OnActivate(fn() void {
+        cancelSearchTimer()
+        runSearch()
+    })
+    discard window.AddBubbleIcon("list-add-symbolic", tr("Add Custom Station (Ctrl+N)"), fn() void { EditStation(.None) })
+
+    const made = windowParts {
+        window = window stack = stack scroll = scroll page = page back = back modes = modes search = search bar = bar
+    }
+    ui.Edit(fn(&state windowState) void capture(made) {
+        state.parts = .Some(made)
+        state.pane = .None
+        state.past.Clear()
+        state.searched = ""
+        state.syncingVolume = false
+    })
+    addCommands(window)
+    syncVolume()
+    updateCommands()
+    addKeys(window)
+    followSources()
+    restorePlayer()
+    syncPlayer()
+    discard window.Window.OnCloseRequest(fn() bool {
+        saveState()
+        false
+    })
+    discard window.Window.OnDestroy(fn() void { forgetWindow() })
+    NavigateRoot(savedText("View", "page", "library"))
+    window
+}
+
+fn restorePlayer() void {
+    const volume = ui.With(fn(state windowState) f64 {
+        const kept = state.file.Double("Player", "volume") else { return 0.8 }
+        kept
+    })
+    SetPlayerVolume(volume)
+    const last = savedText("Player", "station", "")
+    if last == "" || CurrentStation().IsSome() return
+    const station = FindStation(last) else { return }
+    CueStation(station)
+}
+
+fn followSources() void {
+    const followed = ui.Edit(fn(&state windowState) bool {
+        const was = state.followed
+        state.followed = true
+        was
+    })
+    if followed return
+    OnSessionChange(fn(change SessionChange) void {
+        if parts().IsNone() return
+        match change {
+            Library: { libraryChanged() }
+            History: {
+                updateCommands()
+                if viewKind() == "history" { renderAgain() }
+            }
+            Sleep: { syncSleep() }
+            SleepMode: { updateCommands() }
+        }
+    })
+    OnPlayerChange(fn(change PlayerChange) void {
+        if parts().IsNone() return
+        match change {
+            Volume: {
+                syncVolume()
+                scheduleSave()
+            }
+            State: {
+                syncPlayer()
+                syncDetail()
+            }
+            _: { syncPlayer() }
+        }
+    })
+    sinty.OnNetworkChanged(fn(available bool) void {
+        const failed = ui.With(fn(state windowState) bool { state.loadFailed })
+        if !available || !failed || parts().IsNone() return
+        discard sit.AddIdle(sit.PriorityDefaultIdle(), fn() bool {
+            render()
+            false
+        })
+    })
+}
+
+fn alarmsMoved() void {
+    if parts().IsNone() return
+    updateCommands()
+    if viewKind() == "alarms" { render() }
+}
+
+fn forgetWindow() void {
+    cancelSearchTimer()
+    cancelLoading()
+    const timer = ui.Edit(fn(&state windowState) u32 {
+        const running = state.saveTimer
+        state.saveTimer = 0
+        running
+    })
+    if timer != 0 { discard sit.RemoveSource(timer) }
+    ui.Edit(fn(&state windowState) void {
+        state.parts = .None
+        state.pane = .None
+        state.past.Clear()
+        state.rows.Clear()
+        state.navigation.Clear()
+        state.detailPlay = .None
+    })
+}
+
+fn buildSidebar(box sit.Box) void {
+    addNavigation(box, "library", "folder-music-symbolic", tr("Library"))
+    addNavigation(box, "recent", "document-open-recent-symbolic", tr("Recently Played"))
+    addNavigation(box, "history", "view-list-symbolic", tr("History"))
+    addNavigation(box, "alarms", "alarm-symbolic", tr("Alarms"))
+    box.Append(sinty.NewSidebarSectionLabel(tr("Discover")))
+    addNavigation(box, "popular", "network-wireless-signal-excellent-symbolic", tr("Popular"))
+    if localCode() != "" { addNavigation(box, "local", "mark-location-symbolic", tr("Near You")) }
+    addNavigation(box, "genres", "audio-x-generic-symbolic", tr("Genres"))
+    addNavigation(box, "countries", "emoji-flags-symbolic", tr("Countries"))
+    addNavigation(box, "languages", "preferences-desktop-locale-symbolic", tr("Languages"))
+}
+
+fn addNavigation(box sit.Box, id String, icon String, label String) void {
+    const row = sinty.NewSidebarRow(icon, label)
+    const target = text.Copy(id)
+    discard row.Button.OnClicked(fn() void capture($target) { NavigateRoot(target) })
+    box.Append(row.Button)
+    var pending Option<sinty.SidebarRow> = .Some($row)
+    ui.Edit(fn(&state windowState) void capture(id, &pending) {
+        const added = replace pending with .None else { return }
+        state.navigation.Set(id, $added)
+    })
+}
+
+fn buildWelcome() sinty.WelcomePage {
+    const welcome = sinty.NewWelcomePage("dev.sinty.radio", tr("Radio"), tr("Thousands of stations from around the world."))
+    welcome.AddAction("network-workgroup", tr("Browse Stations"), tr("Popular stations, genres and countries"),
+        fn() void { NavigateRoot("popular") })
+    welcome.AddAction("audio-x-generic", tr("Add Custom Station"), tr("Listen to a stream by its address"),
+        fn() void { EditStation(.None) })
+    welcome
+}
+
+fn roundButton(icon String) sit.Button {
+    const button = sit.NewButtonFromIconName(icon)
+    button.AddCssClass("flat")
+    button.AddCssClass("radio-round")
+    button.SetValign(.Center)
+    button
+}
+
+fn barLabel(class String) sit.Label {
+    const label = sit.NewLabel("")
+    label.AddCssClass(class)
+    label.SetXalign(0.0)
+    label.SetEllipsize(.End)
+    label
+}
+
+fn buildBar() barParts {
+    const bar = sit.NewBox(.Horizontal, 12)
+    bar.AddCssClass("radio-bar")
+    const art = NewStationArt(44)
+    art.Widget.Widget.SetValign(.Center)
+    const click = sit.NewGestureClick()
+    discard click.OnReleased(fn(presses i32, x f64, y f64) void {
+        discard presses
+        discard x
+        discard y
+        match CurrentStation() {
+            Some(station): { openDetail(station) }
+            None: {}
+        }
+    })
+    art.Widget.Widget.AddController(click)
+    art.Widget.Widget.SetCursorFromName("pointer")
+    bar.Append(art.Widget.Widget)
+
+    const lines = sit.NewBox(.Vertical, 2)
+    lines.SetValign(.Center)
+    lines.SetHexpand(true)
+    const title = barLabel("radio-bar-title")
+    lines.Append(title)
+    const status = barLabel("radio-bar-status")
+    status.SetSelectable(true)
+    status.SetCanFocus(false)
+    lines.Append(status)
+    bar.Append(lines)
+
+    const info = sit.NewLabel("")
+    info.AddCssClass("radio-bar-info")
+    info.AddCssClass("dim-label")
+    info.SetValign(.Center)
+    bar.Append(info)
+
+    const star = roundButton("non-starred-symbolic")
+    discard star.OnClicked(fn() void {
+        const station = CurrentStation() else { return }
+        toggleFavorite(station)
+    })
+    bar.Append(star)
+
+    const sleep = sit.NewButton()
+    sleep.AddCssClass("flat")
+    sleep.AddCssClass("radio-sleep")
+    sleep.SetValign(.Center)
+    const inner = sit.NewBox(.Horizontal, 6)
+    inner.Append(sit.NewImageFromIconName("weather-clear-night-symbolic"))
+    const sleepLabel = sit.NewLabel("")
+    sleepLabel.AddCssClass("radio-bar-info")
+    sleepLabel.SetVisible(false)
+    inner.Append(sleepLabel)
+    sleep.SetChild(inner)
+    sleep.SetTooltipText(tr("Sleep Timer"))
+    sinty.SetAccessibleLabel(sleep, tr("Sleep Timer"))
+    discard sleep.OnClicked(fn() void { OpenSleepMenu() })
+    bar.Append(sleep)
+
+    const stop = roundButton("media-playback-stop-symbolic")
+    stop.SetTooltipText(tr("Stop"))
+    discard stop.OnClicked(fn() void { StopPlayer() })
+    bar.Append(stop)
+
+    const play = sit.NewButtonFromIconName("media-playback-start-symbolic")
+    play.AddCssClass("suggested-action")
+    play.AddCssClass("radio-play")
+    play.SetValign(.Center)
+    discard play.OnClicked(fn() void { togglePlay() })
+    bar.Append(play)
+
+    const mute = roundButton("audio-volume-high-symbolic")
+    discard mute.OnClicked(fn() void { toggleMute() })
+    bar.Append(mute)
+
+    const volume = sit.NewScaleWithRange(.Horizontal, 0.0, 1.0, 0.05)
+    volume.AddCssClass("radio-volume")
+    volume.SetDrawValue(false)
+    volume.SetValign(.Center)
+    volume.SetTooltipText(tr("Volume"))
+    sinty.SetAccessibleLabel(volume, tr("Volume"))
+    discard volume.OnValueChanged(fn() void capture(volume) {
+        if ui.With(fn(state windowState) bool { state.syncingVolume }) return
+        SetPlayerVolume(volume.GetValue())
+        if PlayerMuted() { SetPlayerMuted(false) }
+        syncVolume()
+        scheduleSave()
+    })
+    bar.Append(volume)
+
+    const reveal = sit.NewRevealer()
+    reveal.SetTransitionType(.SlideUp)
+    reveal.SetChild(bar)
+    barParts {
+        reveal = reveal art = art title = title status = status info = info star = star sleep = sleep
+        sleepLabel = sleepLabel play = play mute = mute volume = volume
+    }
+}
+
+fn togglePlay() void { if PlayerActive() { PausePlayer() } else { ResumeRadio() } }
+
+fn toggleMute() void {
+    SetPlayerMuted(!PlayerMuted())
+    syncVolume()
+}
+
+fn stepVolume(amount f64) void {
+    SetPlayerVolume(PlayerVolume() + amount)
+    syncVolume()
+    scheduleSave()
+}
+
+fn setSyncingVolume(on bool) void { ui.Edit(fn(&state windowState) void capture(on) { state.syncingVolume = on }) }
+
+fn syncVolume() void {
+    const w = parts() else { return }
+    const volume = PlayerVolume()
+    setSyncingVolume(true)
+    w.bar.volume.SetValue(volume)
+    setSyncingVolume(false)
+    w.bar.mute.SetIconName(volumeIcon(volume))
+    w.bar.mute.SetTooltipText(if PlayerMuted() { tr("Unmute") } else { tr("Mute") })
+    AnnounceMprisVolume()
+}
+
+fn volumeIcon(volume f64) String {
+    if PlayerMuted() || volume <= 0.001 return "audio-volume-muted-symbolic"
+    if volume < 0.34 return "audio-volume-low-symbolic"
+    if volume < 0.67 return "audio-volume-medium-symbolic"
+    "audio-volume-high-symbolic"
+}
+
+fn statusText() String {
+    const playing = NowPlaying()
+    match PlayerPhase() {
+        Connecting: tr("Connecting…")
+        Buffering: {
+            const percent = BufferPercent()
+            if percent > 0 { i18n.Fill1(tr("Buffering %d%%"), wholeText(percent)) } else { tr("Buffering…") }
+        }
+        Paused: { if playing != "" { i18n.Fill1(tr("Paused · %s"), playing) } else { tr("Paused") } }
+        Failed: PlayerFailure()
+        Playing: {
+            if playing != "" return playing
+            const place = match CurrentStation() {
+                Some(station): station.Location()
+                None: ""
+            }
+            const result = if place != "" { i18n.Fill1(tr("Live from %s"), place) } else { tr("Live") }
+            result
+        }
+        Stopped: ""
+    }
+}
+
+fn starIcon(kept bool) String { if kept { "starred-symbolic" } else { "non-starred-symbolic" } }
+
+fn starTip(kept bool) String { if kept { tr("Remove from Library") } else { tr("Add to Library") } }
+
+fn syncPlayer() void {
+    const w = parts() else { return }
+    const station = CurrentStation()
+    w.bar.reveal.SetRevealChild(station.IsSome())
+    match station {
+        Some(shown): { syncBar(w.bar, shown) }
+        None: {}
+    }
+    syncMpris()
+    ui.With(fn(state windowState) void {
+        state.rows.Each(fn(at i32, row stationRow) void {
+            discard at
+            syncRow(row)
+        })
+    })
+    updateCommands()
+    scheduleSave()
+}
+
+fn syncBar(bar barParts, station radio.Station) void {
+    bar.art.ShowStation(station)
+    bar.title.SetLabel(station.Name)
+    const status = statusText()
+    const failed = phaseIs(.Failed)
+    bar.status.SetLabel(status)
+    if failed { bar.status.AddCssClass("error") } else { bar.status.RemoveCssClass("error") }
+    bar.status.SetTooltipText(status)
+    bar.info.SetLabel(if phaseIs(.Playing) { StreamInfo() } else { "" })
+    if PlayerActive() {
+        bar.play.SetIconName("media-playback-pause-symbolic")
+        bar.play.SetTooltipText(tr("Pause"))
+    } else {
+        bar.play.SetIconName(if failed { "view-refresh-symbolic" } else { "media-playback-start-symbolic" })
+        bar.play.SetTooltipText(if failed { tr("Try Again") } else { tr("Play") })
+    }
+    const kept = isFavorite(station)
+    bar.star.SetIconName(starIcon(kept))
+    bar.star.SetTooltipText(starTip(kept))
+}
+
+fn isCurrent(station radio.Station) bool { CurrentStation().IsSome() && CurrentKey() == station.Key() }
+
+fn syncRow(row stationRow) void {
+    const current = isCurrent(row.station)
+    const active = current && PlayerActive()
+    const playTip = if active { tr("Pause") } else { tr("Play") }
+    row.play.SetIconName(if active { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" })
+    row.play.SetTooltipText(playTip)
+    if current { row.row.AddCssClass("radio-row-playing") } else { row.row.RemoveCssClass("radio-row-playing") }
+    const kept = isFavorite(row.station)
+    row.star.SetIconName(starIcon(kept))
+    row.star.SetTooltipText(starTip(kept))
+    sinty.SetAccessibleLabel(row.play, playTip)
+    sinty.SetAccessibleLabel(row.star, starTip(kept))
+}
+
+fn syncDetail() void {
+    const play = ui.With(fn(state windowState) Option<sit.Button> { state.detailPlay }) else { return }
+    const pane = currentView() else { return }
+    const station = clonedStation(pane.Station) else { return }
+    play.SetLabel(if isCurrent(station) && PlayerActive() { tr("Pause") } else { tr("Play") })
+}
+
+fn libraryChanged() void {
+    const failure = libraryError()
+    if failure != "" { ShowRadioError(tr("Can't Save the Library"), failure) }
+    syncPlayer()
+    const kind = viewKind()
+    if kind == "library" || kind == "recent" { renderAgain() }
+    if kind == "detail" { render() }
+}
+
+/// Draws the page again where it was scrolled to.
+fn renderAgain() void {
+    const w = parts() else { return }
+    const at = w.scroll.GetVadjustment().GetValue()
+    editView(fn(&pane RadioView) void capture(at) { pane.Scroll = at })
+    render()
+}
+
+fn syncSleep() void {
+    const w = parts() else { return }
+    const on = SleepActive()
+    w.bar.sleepLabel.SetVisible(on)
+    if on {
+        w.bar.sleep.AddCssClass("accent")
+        w.bar.sleepLabel.SetLabel(SleepLabel())
+        w.bar.sleep.SetTooltipText(SleepTip())
+    } else {
+        w.bar.sleep.RemoveCssClass("accent")
+        w.bar.sleep.SetTooltipText(tr("Sleep Timer"))
+    }
+}
+
+fn scheduleSave() void {
+    const running = ui.With(fn(state windowState) u32 { state.saveTimer })
+    if running != 0 { discard sit.RemoveSource(running) }
+    const timer = sit.AddTimeout(sit.PriorityDefault(), 1200, fn() bool {
+        ui.Edit(fn(&state windowState) void { state.saveTimer = 0 })
+        saveState()
+        false
+    })
+    ui.Edit(fn(&state windowState) void capture(timer) { state.saveTimer = timer })
+}
+
+fn saveState() void {
+    const volume = reals.General(PlayerVolume(), 17)
+    const key = CurrentKey()
+    const station = if key != "" && FindStation(key).IsSome() { key } else { "" }
+    var root = viewNavigation()
+    if root == "search" || root == "" { root = "library" }
+    const data = ui.Edit(fn(&state windowState) String capture(volume, station, root) {
+        discard state.file.Set("Player", "volume", volume)
+        discard state.file.SetString("Player", "station", station)
+        discard state.file.SetString("View", "page", root)
+        state.file.Text()
+    })
+    const path = stateFile()
+    discard gio.MkdirWithParents(gio.PathDirname(path), 448)
+    discard gio.FileSetContents(path, bytes.FromText(data))
+}
+
+fn newView(kind String, title String, subtitle String, navigation String, query Option<radio.Query>) RadioView {
+    RadioView {
+        Kind = text.Copy(kind) Title = text.Copy(title) Subtitle = text.Copy(subtitle) Nav = text.Copy(navigation)
+        Query = clonedQuery(query) Station = .None Results = .None More = false Scroll = 0.0 Serial = 0
+    }
+}
+
+fn rootView(id String) RadioView {
+    if id == "recent" return newView(id, tr("Recently Played"), "", id, .None)
+    if id == "history" return newView(id, tr("History"), "", id, .None)
+    if id == "alarms" return newView(id, tr("Alarms"), "", id, .None)
+    if id == "popular" {
+        var query = radio.NewQuery()
+        query.Order = "clickcount"
+        return newView("stations", tr("Popular"), tr("The most listened stations right now"), id, .Some(query))
+    }
+    if id == "local" {
+        var query = radio.NewQuery()
+        query.CountryCode = localCode()
+        return newView("stations", tr("Near You"), tr("Popular stations in your country"), id, .Some(query))
+    }
+    if id == "genres" return newView("facets", tr("Genres"), "", id, .None)
+    if id == "countries" return newView("facets", tr("Countries"), "", id, .None)
+    if id == "languages" return newView("facets", tr("Languages"), "", id, .None)
+    newView("library", tr("Library"), "", "library", .None)
+}
+
+/// Shows one of the pages of the sidebar.
+fn NavigateRoot(id String) void {
+    const target = if id == "local" && localCode() == "" { "popular" } else { text.Copy(id) }
+    ui.Edit(fn(&state windowState) void { state.past.Clear() })
+    clearSearch()
+    showView(rootView(target))
+}
+
+fn clearSearch() void {
+    const w = parts() else { return }
+    if w.search.Text() == "" return
+    cancelSearchTimer()
+    w.search.Clear()
+    cancelSearchTimer()
+}
+
+fn pushView(pane RadioView) void {
+    const w = parts() else { return }
+    const at = w.scroll.GetVadjustment().GetValue()
+    ui.Edit(fn(&state windowState) void capture(at) {
+        const held = replace state.pane with .None else { return }
+        var left = held
+        left.Scroll = at
+        state.past.Push($left)
+    })
+    showView(pane)
+}
+
+fn goBack() void {
+    const count = pastCount()
+    if count == 0 return
+    const leavesSearch = viewKind() == "search"
+    const previous = ui.Edit(fn(&state windowState) RadioView { state.past.RemoveAt(state.past.Len() - 1) })
+    if leavesSearch && previous.Kind != "search" { clearSearch() }
+    showView(previous)
+}
+
+fn showView(pane RadioView) void {
+    const w = parts() else { return }
+    const navigation = text.Copy(pane.Nav)
+    const searching = pane.Kind == "search"
+    var pending Option<RadioView> = .Some(pane.Clone())
+    ui.Edit(fn(&state windowState) void capture(&pending) {
+        const held = replace pending with .None else { return }
+        var shown = held
+        state.serial += 1
+        shown.Serial = state.serial
+        state.pane = .Some($shown)
+    })
+    ui.With(fn(state windowState) void capture(navigation) {
+        state.navigation.Each(fn(key String, row sinty.SidebarRow) void capture(navigation) { row.SetActive(key == navigation) })
+    })
+    w.back.SetVisible(pastCount() > 0)
+    w.modes.Root.SetVisible(searching)
+    updateCommands()
+    w.modes.SetActive(searchMode())
+    render()
+}
+
+fn cancelSearchTimer() void {
+    const timer = ui.Edit(fn(&state windowState) u32 {
+        const running = state.searchTimer
+        state.searchTimer = 0
+        running
+    })
+    if timer != 0 { discard sit.RemoveSource(timer) }
+}
+
+fn scheduleSearch() void {
+    cancelSearchTimer()
+    const w = parts() else { return }
+    const wanted = texts.Trim(w.search.Text())
+    if ui.With(fn(state windowState) bool capture(wanted) { state.searched == wanted }) return
+    const timer = sit.AddTimeout(sit.PriorityDefault(), 450, fn() bool {
+        ui.Edit(fn(&state windowState) void { state.searchTimer = 0 })
+        runSearch()
+        false
+    })
+    ui.Edit(fn(&state windowState) void capture(timer) { state.searchTimer = timer })
+}
+
+fn runSearch() void {
+    const w = parts() else { return }
+    const wanted = texts.Trim(w.search.Text())
+    const searching = viewKind() == "search"
+    if charCount(wanted) < 2 {
+        setSearched("")
+        if wanted == "" && searching { goBack() }
+        return
+    }
+    setSearched(wanted)
+    var query = radio.NewQuery()
+    const mode = searchMode()
+    if mode == "tag" { query.Tag = text.Copy(wanted) }
+    if mode == "country" { query.Country = text.Copy(wanted) }
+    if mode == "language" { query.Language = text.Copy(wanted) }
+    if mode == "name" { query.Name = text.Copy(wanted) }
+    const pane = newView("search", i18n.Fill1(tr("Results for “%s”"), wanted), "", "search", .Some(query))
+    if searching { showView(pane) } else { pushView(pane) }
+}
+
+/// Plays a stream by its address.
+fn PlayAddress(address String) void {
+    if !radio.IsStreamUrl(address) return
+    const url = texts.Trim(address)
+    match FindStation("custom:" + url) {
+        Some(known): { PlayStation(known) }
+        None: {
+            var station = radio.NewStation()
+            station.Custom = true
+            station.Name = radio.HostOf(url)
+            station.Url = url
+            PlayStation(station)
+        }
+    }
+}
+
+/// Plays the station of an alarm.
+fn PlayKey(key String) void {
+    var found = FindStation(key)
+    if found.IsNone() { found = AlarmStation(key) }
+    const station = found else {
+        ShowRadioError(tr("Station Unavailable"), tr("This alarm's station was removed from the library."))
+        return
+    }
+    SetPlayerMuted(false)
+    syncVolume()
+    PlayStation(station)
+}
+
+/// The station the menus act on: the one of the page, or the one playing.
+fn targetStation() Option<radio.Station> {
+    const pane = currentView() else { return CurrentStation() }
+    if pane.Kind == "detail" return clonedStation(pane.Station)
+    CurrentStation()
+}
+
+fn enable(name String, on bool) void {
+    const w = parts() else { return }
+    w.window.EnableCommand(name, on)
+}
+
+fn updateCommands() void {
+    if parts().IsNone() return
+    const hasStation = CurrentStation().IsSome()
+    const hasList = favoriteCount() > 0 || recentCount() > 0
+    const target = targetStation().IsSome()
+    const hasSong = NowPlaying() != "" || songCount() > 0
+    const kind = viewKind()
+    enable("play-pause", hasStation || hasList)
+    enable("stop", hasStation)
+    enable("previous", hasList)
+    enable("next", hasList)
+    enable("toggle-library", target)
+    enable("copy-stream", target)
+    enable("copy-title", hasSong)
+    enable("search-title", hasSong)
+    enable("clear-recent", recentCount() > 0)
+    enable("clear-history", songCount() > 0)
+    enable("back", pastCount() > 0)
+    enable("show-local", localCode() != "")
+    enable("new-alarm", AlarmsAvailable())
+    enable("sleep-timer", hasStation)
+    enable("cancel-sleep", SleepActive())
+    enable("reload", kind != "" && kind != "library" && kind != "recent" && kind != "history" && kind != "alarms")
+}
+
+/// The song playing, or the last one heard.
+fn latestSong() String {
+    const playing = NowPlaying()
+    if playing != "" return playing
+    const heard = songs()
+    if heard.Len() == 0 return ""
+    const latest = col.At(heard, 0)
+    text.Copy(latest.Title)
+}
+
+fn copyText(value String) void {
+    const w = parts() else { return }
+    sinty.CopyText(w.window.Window, value)
+}
+
+fn searchWeb(title String) void {
+    const w = parts() else { return }
+    sinty.Launch(w.window.Window, radio.SearchUrl(searchEngine(), title))
+}
+
+fn addCommands(window sinty.AppWindow) void {
+    window.AddCommand("add-custom", fn() void { EditStation(.None) })
+    window.AddCommand("find", fn() void { focusSearch() })
+    window.AddCommand("toggle-library", fn() void {
+        const station = targetStation() else { return }
+        toggleFavorite(station)
+    })
+    window.AddCommand("copy-stream", fn() void {
+        const station = targetStation() else { return }
+        copyText(station.StreamUrl())
+    })
+    window.AddCommand("new-alarm", fn() void { EditAlarm(.None) })
+    window.AddCommand("copy-title", fn() void {
+        const song = latestSong()
+        if song != "" { copyText(song) }
+    })
+    window.AddCommand("search-title", fn() void {
+        const song = latestSong()
+        if song != "" { searchWeb(song) }
+    })
+    window.AddCommand("clear-history", fn() void { if songCount() > 0 { ConfirmClearHistory() } })
+    window.AddCommand("show-history", fn() void { NavigateRoot("history") })
+    window.AddCommand("show-genres", fn() void { NavigateRoot("genres") })
+    window.AddCommand("show-countries", fn() void { NavigateRoot("countries") })
+    window.AddCommand("show-languages", fn() void { NavigateRoot("languages") })
+    window.AddCommand("close", fn() void capture(window) { window.Window.Close() })
+    window.AddCommand("toggle-sidebar", fn() void capture(window) { window.SetSidebarVisible(!window.SidebarVisible()) })
+    window.AddCommand("show-alarms", fn() void { NavigateRoot("alarms") })
+    window.AddCommand("sleep-timer", fn() void { OpenSleepMenu() })
+    window.AddCommand("cancel-sleep", fn() void { CancelSleep() })
+    window.AddCommand("clear-recent", fn() void { if recentCount() > 0 { ConfirmClearRecent() } })
+    window.AddCommand("show-library", fn() void { NavigateRoot("library") })
+    window.AddCommand("show-recent", fn() void { NavigateRoot("recent") })
+    window.AddCommand("show-popular", fn() void { NavigateRoot("popular") })
+    window.AddCommand("show-local", fn() void { NavigateRoot("local") })
+    window.AddCommand("back", fn() void { goBack() })
+    window.AddCommand("reload", fn() void { reload() })
+    window.AddCommand("play-pause", fn() void { togglePlay() })
+    window.AddCommand("stop", fn() void { StopPlayer() })
+    window.AddCommand("next", fn() void { StepStation(1) })
+    window.AddCommand("previous", fn() void { StepStation(-1) })
+    window.AddCommand("volume-up", fn() void { stepVolume(0.1) })
+    window.AddCommand("volume-down", fn() void { stepVolume(-0.1) })
+    window.AddCommand("mute", fn() void { toggleMute() })
+}
+
+fn focusSearch() void {
+    const w = parts() else { return }
+    w.search.GrabFocusEntry()
+}
+
+fn reload() void {
+    const pane = currentView() else { return }
+    if pane.Kind == "facets" {
+        const kind = facetKind(pane.Nav)
+        ui.Edit(fn(&state windowState) void capture(kind) { discard state.facets.Remove(kind) })
+    }
+    editView(fn(&shown RadioView) void {
+        shown.Results = .None
+        shown.Scroll = 0.0
+    })
+    render()
+}
+
+fn addKeys(window sinty.AppWindow) void {
+    const keys = sit.NewEventControllerKey()
+    discard keys.OnKeyPressed(fn(key u32, code u32, modifiers u32) bool {
+        discard code
+        pressKey(key, modifiers)
+    })
+    window.Window.AddController(keys)
+}
+
+fn pressKey(key u32, modifiers u32) bool {
+    if key == sit.KeyAudioPlay() || key == sit.KeyAudioPause() {
+        togglePlay()
+        return true
+    }
+    if key == sit.KeyAudioStop() {
+        StopPlayer()
+        return true
+    }
+    if key == sit.KeyAudioNext() || key == sit.KeyAudioPrev() {
+        StepStation(if key == sit.KeyAudioNext() { 1 } else { -1 })
+        return true
+    }
+    if key == sit.KeyEscape() {
+        const w = parts() else { return false }
+        if w.search.Text() != "" {
+            w.search.Clear()
+            return true
+        }
+        if pastCount() == 0 return false
+        goBack()
+        return true
+    }
+    if key == sit.KeyBackSpace() && (modifiers & sit.ModifierTypeAltMask()) != 0 && pastCount() > 0 {
+        goBack()
+        return true
+    }
+    false
+}
+
+/// Packs the pages open for a move to another device.
+fn SaveRadioWindow() sinty.Variant {
+    var data = sinty.NewVariantBuilder("a{sv}")
+    const w = parts() else { return data.End() }
+    match currentView() {
+        Some(pane): { data.AddEntry("view", packView(pane)) }
+        None: {}
+    }
+    var back = sinty.NewVariantBuilder("av")
+    ui.With(fn(state windowState) void capture(&back) {
+        state.past.Each(fn(at i32, pane RadioView) void capture(&back) {
+            discard at
+            back.Add(sinty.VariantBoxed(packView(pane)))
+        })
+    })
+    data.AddEntry("history", back.End())
+    data.AddEntry("search-mode", sinty.VariantText(searchMode()))
+    data.AddEntry("search", sinty.VariantText(w.search.Text()))
+    data.AddEntry("searched", sinty.VariantText(ui.With(fn(state windowState) String { text.Copy(state.searched) })))
+    data.AddEntry("volume", sinty.VariantDouble(PlayerVolume()))
+    data.AddEntry("sidebar", sinty.VariantBool(w.window.SidebarVisible()))
+    data.End()
+}
+
+fn packView(pane RadioView) sinty.Variant {
+    var data = sinty.NewVariantBuilder("a{sv}")
+    data.AddEntry("kind", sinty.VariantText(pane.Kind))
+    data.AddEntry("title", sinty.VariantText(pane.Title))
+    data.AddEntry("subtitle", sinty.VariantText(pane.Subtitle))
+    data.AddEntry("nav", sinty.VariantText(pane.Nav))
+    match clonedQuery(pane.Query) {
+        Some(query): {
+            var packed = sinty.NewVariantBuilder("(ssssssbii)")
+            packed.Add(sinty.VariantText(query.Name))
+            packed.Add(sinty.VariantText(query.Tag))
+            packed.Add(sinty.VariantText(query.Country))
+            packed.Add(sinty.VariantText(query.CountryCode))
+            packed.Add(sinty.VariantText(query.Language))
+            packed.Add(sinty.VariantText(query.Order))
+            packed.Add(sinty.VariantBool(query.Reverse))
+            packed.Add(sinty.VariantInt32(query.Limit))
+            packed.Add(sinty.VariantInt32(query.Offset))
+            data.AddEntry("query", packed.End())
+        }
+        None: {}
+    }
+    match clonedStation(pane.Station) {
+        Some(station): { data.AddEntry("station", sinty.VariantText(station.ToText())) }
+        None: {}
+    }
+    match clonedStations(pane.Results) {
+        Some(results): {
+            var list = texts.NewList()
+            results.Each(fn(at i32, station radio.Station) void capture(&list) {
+                discard at
+                list.Append(station.ToText())
+            })
+            data.AddEntry("results", sinty.VariantStrings(list))
+        }
+        None: {}
+    }
+    data.AddEntry("more", sinty.VariantBool(pane.More))
+    data.AddEntry("scroll", sinty.VariantDouble(pane.Scroll))
+    data.End()
+}
+
+fn unpackQuery(data sinty.Variant) Option<radio.Query> {
+    const packed = data.Lookup("query") else { return .None }
+    if !packed.Is("(ssssssbii)") return .None
+    var query = radio.NewQuery()
+    query.Name = packed.At(0).Text()
+    query.Tag = packed.At(1).Text()
+    query.Country = packed.At(2).Text()
+    query.CountryCode = packed.At(3).Text()
+    query.Language = packed.At(4).Text()
+    query.Order = packed.At(5).Text()
+    query.Reverse = packed.At(6).Bool()
+    query.Limit = packed.At(7).Int32()
+    query.Offset = packed.At(8).Int32()
+    .Some(query)
+}
+
+fn unpackView(data sinty.Variant) Option<RadioView> {
+    var pane = newView(data.LookupText("kind", "library"), data.LookupText("title", ""), data.LookupText("subtitle", ""),
+        data.LookupText("nav", "library"), unpackQuery(data))
+    const station = data.LookupText("station", "")
+    if station != "" { pane.Station = radio.StationFromText(station) }
+    if pane.Kind == "detail" && pane.Station.IsNone() return .None
+    if (pane.Kind == "stations" || pane.Kind == "search") && pane.Query.IsNone() return .None
+    match data.Lookup("results") {
+        Some(packed): {
+            if packed.Is("as") {
+                var stations = col.NewVec<radio.Station>()
+                const list = packed.Strings()
+                var at = 0
+                while at < list.Len() {
+                    match radio.StationFromText(list.At(at)) {
+                        Some(found): { stations.Push($found) }
+                        None: {}
+                    }
+                    at += 1
+                }
+                pane.Results = .Some($stations)
+            }
+        }
+        None: {}
+    }
+    pane.More = data.LookupBool("more", false)
+    match data.Lookup("scroll") {
+        Some(scroll): { if scroll.Is("d") { pane.Scroll = scroll.Double() } }
+        None: {}
+    }
+    .Some(pane)
+}
+
+/// Opens the pages another device was showing.
+fn RestoreRadioWindow(data sinty.Variant) void {
+    const w = parts() else { return }
+    const mode = data.LookupText("search-mode", "")
+    if mode != "" { setSearchMode(mode) }
+    match data.Lookup("volume") {
+        Some(volume): { if volume.Is("d") { SetPlayerVolume(volume.Double()) } }
+        None: {}
+    }
+    match data.Lookup("sidebar") {
+        Some(shown): { if shown.Is("b") { w.window.SetSidebarVisible(shown.Bool()) } }
+        None: {}
+    }
+    ui.Edit(fn(&state windowState) void { state.past.Clear() })
+    match data.Lookup("history") {
+        Some(back): {
+            var at = 0
+            while back.Is("av") && at < back.Len() {
+                var pending = unpackView(back.At(at).Unboxed())
+                ui.Edit(fn(&state windowState) void capture(&pending) {
+                    const pane = replace pending with .None else { return }
+                    state.past.Push($pane)
+                })
+                at += 1
+            }
+        }
+        None: {}
+    }
+    const wanted = data.LookupText("search", "")
+    setSearched(data.LookupText("searched", ""))
+    if w.search.Text() != wanted { w.search.SetText(wanted) }
+    cancelSearchTimer()
+    const pane = match data.Lookup("view") {
+        Some(packed): unpackView(packed)
+        None: .None
+    }
+    match pane {
+        Some(found): { showView(found) }
+        None: { showView(rootView("library")) }
+    }
+}

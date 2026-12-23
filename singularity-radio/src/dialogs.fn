@@ -1,0 +1,402 @@
+package main
+
+import radio
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit
+import std.text
+import texts
+
+fn ShowRadioError(title String, message String) void {
+    const w = parts() else { return }
+    sinty.NewMessageDialog(w.window.Window, title, "dialog-error-symbolic", message, "").Present()
+}
+
+fn confirmClear(title String, description String, $clear fn() void) void {
+    const w = parts() else { return }
+    const dialog = sinty.NewConfirmDialog(w.window.Window, title, "edit-clear-all-symbolic", description,
+        tr("Clear"), .Destructive)
+    dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($clear) { if answer == .Primary { clear() } })
+    dialog.Present()
+}
+
+fn ConfirmClearRecent() void {
+    confirmClear(tr("Clear Recently Played?"), tr("Clears recent stations. The library stays."),
+        fn() void { EditLibrary(fn(&library radio.Library) void { library.ClearRecent() }) })
+}
+
+fn ConfirmClearHistory() void {
+    confirmClear(tr("Clear History?"), tr("Permanently clears the song history."),
+        fn() void { EditHistory(fn(&history radio.History) void { history.Clear() }) })
+}
+
+struct stationForm {
+    dialog sinty.ConfirmDialog
+    name sinty.EntryRow
+    address sinty.EntryRow
+    website sinty.EntryRow
+    hint sit.Label
+}
+
+/// Opens the form of a custom station, empty for a new one.
+fn EditStation(existing Option<radio.Station>) void {
+    const w = parts() else { return }
+    const isNew = existing.IsNone()
+    const dialog = sinty.NewConfirmDialog(w.window.Window,
+        if isNew { tr("Add Custom Station") } else { tr("Edit Station") }, "",
+        if isNew { tr("Adds an internet radio stream to your library.") } else { "" },
+        if isNew { tr("Add") } else { tr("Save") }, .Suggested)
+    dialog.Dialog.Window.SetDefaultSize(440, 0)
+    const before = match existing {
+        Some(station): station.Clone()
+        None: radio.NewStation()
+    }
+    const group = sinty.NewPreferencesGroup(tr("Station"))
+    const name = sinty.NewEntryRow(tr("Name"), before.Name)
+    const address = sinty.NewEntryRow(tr("Stream Address"), before.Url)
+    const website = sinty.NewEntryRow(tr("Website"), before.Homepage)
+    group.AddRow(name.Row)
+    group.AddRow(address.Row)
+    group.AddRow(website.Row)
+    dialog.CustomArea().Append(group.Root)
+    const hint = sit.NewLabel("")
+    hint.AddCssClass("dim-label")
+    hint.AddCssClass("caption")
+    hint.SetWrap(true)
+    hint.SetMaxWidthChars(44)
+    dialog.CustomArea().Append(hint)
+    const form = stationForm { dialog = dialog name = name address = address website = website hint = hint }
+    const currentKey = if isNew { "" } else { before.Key() }
+    address.OnChanged(fn() void capture(form, $currentKey) { checkStation(form, currentKey) })
+    checkStation(form, if isNew { "" } else { before.Key() })
+    const entered = before.Clone()
+    address.OnEntryActivated(fn() void capture(form, $entered, isNew) {
+        if !form.dialog.PrimarySensitive() return
+        saveStation(form, entered, isNew)
+        form.dialog.CloseDialog()
+    })
+    const answered = before.Clone()
+    dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture(form, $answered, isNew) {
+        if answer == .Primary { saveStation(form, answered, isNew) }
+    })
+    dialog.Present()
+    discard if isNew { address.GrabFocus() } else { name.GrabFocus() }
+}
+
+fn checkStation(form stationForm, currentKey String) void {
+    const address = texts.Trim(form.address.Text())
+    var valid = radio.IsStreamUrl(address) && radio.HostOf(address) != address
+    var duplicate = false
+    if valid {
+        match FindStation("custom:" + address) {
+            Some(known): {
+                duplicate = true
+                if known.Key() != currentKey && isFavorite(known) { valid = false }
+            }
+            None: {}
+        }
+    }
+    form.dialog.SetPrimarySensitive(valid)
+    const hint = stationHint(address, valid, duplicate)
+    form.hint.SetLabel(hint)
+    form.hint.SetVisible(hint != "")
+}
+
+fn stationHint(address String, valid bool, duplicate bool) String {
+    if address == "" return tr("For example https://stream.example.org/live.mp3 or a .pls or .m3u playlist.")
+    if !valid && duplicate return tr("This stream is already in your library.")
+    if !valid return tr("Enter an address that starts with http:// or https://.")
+    if !radio.IsPlaylistUrl(address) return ""
+    tr("The playlist loads at playback.")
+}
+
+fn saveStation(form stationForm, existing radio.Station, isNew bool) void {
+    const address = texts.Trim(form.address.Text())
+    if !radio.IsStreamUrl(address) return
+    var station = radio.NewStation()
+    station.Custom = true
+    station.Url = text.Copy(address)
+    station.Name = if texts.Trim(form.name.Text()) != "" { radio.CleanText(form.name.Text()) } else { radio.HostOf(address) }
+    var website = texts.Trim(form.website.Text())
+    if website != "" && !text.Contains(website, "://") { website = "https://" + website }
+    station.Homepage = if radio.IsStreamUrl(website) { website } else { "" }
+    if isNew {
+        addFavorite(station)
+        NavigateRoot("library")
+        return
+    }
+    replaceStation(existing, station)
+    if viewKind() == "detail" {
+        editView(fn(&pane RadioView) void capture(station) { pane.Station = .Some(station.Clone()) })
+    }
+    render()
+}
+
+fn replaceStation(existing radio.Station, station radio.Station) void {
+    const at = radio.StationIndex(favorites(), existing.Key())
+    if at < 0 {
+        addFavorite(station)
+        return
+    }
+    const moved = existing.Key() != station.Key()
+    EditLibrary(fn(&library radio.Library) void capture(station, at, moved) {
+        if !moved {
+            library.UpdateStation(station)
+            return
+        }
+        library.Favorites.Put(at, station.Clone())
+        discard library.Save()
+    })
+}
+
+fn sleepPresets() texts.List { texts.Split("15,30,45,60", 44) }
+
+/// Opens the menu of the sleep timer.
+fn OpenSleepMenu() void {
+    const w = parts() else { return }
+    if !w.bar.reveal.GetRevealChild() return
+    const menu = sinty.NewContextMenu(w.bar.sleep)
+    const presets = sleepPresets()
+    var at = 0
+    while at < presets.Len() {
+        const minutes = sinty.ParseInt(presets.At(at))
+        at += 1
+        menu.AddItem(i18n.Fill1(trN("%d Minute", "%d Minutes", minutes), wholeText(minutes)), "",
+            fn() void capture(minutes) { StartSleep(minutes) })
+    }
+    const song = NowPlaying()
+    if song != "" { menu.AddItem(tr("End of Current Song"), "", fn() void capture($song) { StartSleepAfterSong(song) }) }
+    menu.AddItem(tr("Custom…"), "", fn() void { chooseSleep() })
+    if SleepActive() {
+        menu.AddSeparator()
+        menu.AddItem(tr("Cancel Sleep Timer"), "process-stop-symbolic", fn() void { CancelSleep() })
+    }
+    menu.Popover.SetPosition(.Top)
+    menu.Popup()
+}
+
+fn chooseSleep() void {
+    const w = parts() else { return }
+    const last = match radioSettings() {
+        Some(settings): settings.GetInt("sleep-custom-minutes")
+        None: 90
+    }
+    const dialog = sinty.NewConfirmDialog(w.window.Window, tr("Sleep Timer"), "",
+        tr("Playback fades out over the last 30 seconds and then stops."), tr("Start"), .Suggested)
+    dialog.Dialog.Window.SetDefaultSize(380, 0)
+    const group = sinty.NewPreferencesGroup(tr("Stop After"))
+    const row = sinty.NewSpinRow(tr("Minutes"), "", 1.0, 720.0, 5.0, f64.From(last))
+    group.AddRow(row.Row)
+    dialog.CustomArea().Append(group.Root)
+    dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture(row) {
+        if answer != .Primary return
+        const minutes = sinty.TruncateToInt(row.Spin.GetValue())
+        match radioSettings() {
+            Some(settings): { discard settings.SetInt("sleep-custom-minutes", minutes) }
+            None: {}
+        }
+        StartSleep(minutes)
+    })
+    dialog.Present()
+}
+
+/// What the alarm form holds beside its widgets.
+struct alarmDraft {
+    days u32
+}
+
+@threadlocal
+var draft alarmDraft = alarmDraft { days = 0 }
+
+fn draftDays() u32 { draft.With(fn(state alarmDraft) u32 { state.days }) }
+
+fn setDraftDays(days u32) void { draft.Edit(fn(&state alarmDraft) void capture(days) { state.days = days }) }
+
+fn alarmChoices(existing Option<radio.RadioAlarm>) col.Vec<radio.Station> {
+    var choices = col.NewVec<radio.Station>()
+    match existing {
+        Some(alarm): {
+            match stationOfAlarm(alarm) {
+                Some(station): { addChoice(&choices, station) }
+                None: {}
+            }
+        }
+        None: {
+            match CurrentStation() {
+                Some(station): { addChoice(&choices, station) }
+                None: {}
+            }
+        }
+    }
+    addChoices(&choices, favorites())
+    addChoices(&choices, recentStations())
+    choices
+}
+
+fn addChoice(&choices col.Vec<radio.Station>, station radio.Station) void {
+    if radio.StationIndex(choices, station.Key()) < 0 { choices.Push(station.Clone()) }
+}
+
+fn addChoices(&choices col.Vec<radio.Station>, stations col.Vec<radio.Station>) void {
+    var at = 0
+    while at < stations.Len() {
+        addChoice(&choices, col.At(stations, at))
+        at += 1
+    }
+}
+
+fn option(id String, label String) sinty.AppSettingOption {
+    sinty.AppSettingOption { Id = text.Copy(id) Label = text.Copy(label) Subtitle = "" }
+}
+
+fn repeatOptions() col.Vec<sinty.AppSettingOption> {
+    var options = col.NewVec<sinty.AppSettingOption>()
+    options.Push(option("once", tr("Once")))
+    options.Push(option("every", tr("Every day")))
+    options.Push(option("weekdays", tr("Weekdays")))
+    options.Push(option("weekends", tr("Weekends")))
+    options.Push(option("custom", tr("Custom Days")))
+    options
+}
+
+fn repeatOf(days u32) String {
+    if days == 0 return "once"
+    if days == radio.EveryDay() return "every"
+    if days == radio.Weekdays() return "weekdays"
+    if days == radio.Weekends() return "weekends"
+    "custom"
+}
+
+fn daysOf(repeat String, days u32) u32 {
+    if repeat == "once" return 0
+    if repeat == "every" return radio.EveryDay()
+    if repeat == "weekdays" return radio.Weekdays()
+    if repeat == "weekends" return radio.Weekends()
+    days
+}
+
+fn dayNames() texts.List {
+    var names = texts.NewList()
+    names.Append(tr("Monday"))
+    names.Append(tr("Tuesday"))
+    names.Append(tr("Wednesday"))
+    names.Append(tr("Thursday"))
+    names.Append(tr("Friday"))
+    names.Append(tr("Saturday"))
+    names.Append(tr("Sunday"))
+    names
+}
+
+struct dayRow {
+    row sinty.SwitchRow
+    bit u32
+}
+
+/// Adds the repeat and day rows to the alarm form.
+fn addRepeat(group sinty.PreferencesGroup) void {
+    const days = draftDays()
+    const repeat = repeatOf(days)
+    const choice = sinty.NewOptionsSelectionRow(tr("Repeat"), repeatOptions(), repeat)
+    group.AddRow(choice.Row())
+    const daysRow = sinty.NewExpanderRow(tr("Days"), radio.DescribeDays(days), "")
+    const names = dayNames()
+    var rows = col.NewVec<dayRow>()
+    var at = 0
+    while at < names.Len() {
+        const bit = radio.DayBit(at)
+        const row = sinty.NewSwitchRow(names.At(at), "", (days & bit) != 0)
+        at += 1
+        row.OnActiveChanged(fn() void capture(row, daysRow, bit) {
+            const before = draftDays()
+            setDraftDays(if row.Active() { before | bit } else { before & ~bit })
+            daysRow.Action.SetSubtitle(radio.DescribeDays(draftDays()))
+        })
+        daysRow.AddRow(row.Action.Row)
+        rows.Push(dayRow { row = row bit = bit })
+    }
+    daysRow.Row().SetVisible(repeat == "custom")
+    group.AddRow(daysRow.Row())
+    choice.OnSelected(fn(id String) void capture(choice, daysRow, $rows) {
+        choice.SetCurrentValue(id)
+        choice.Expander.SetExpanded(false)
+        const wanted = daysOf(id, draftDays())
+        daysRow.Row().SetVisible(id == "custom")
+        if id == "custom" {
+            daysRow.SetExpanded(true)
+            return
+        }
+        rows.Each(fn(at i32, day dayRow) void capture(wanted) {
+            discard at
+            day.row.SetActive((wanted & day.bit) != 0)
+        })
+        setDraftDays(wanted)
+    })
+}
+
+fn clampedTime(value String, high i32) i32 {
+    const number = sinty.ParseInt(value)
+    if number < 0 return 0
+    if number > high return high
+    number
+}
+
+/// Opens the form of a radio alarm, empty for a new one.
+fn EditAlarm(existing Option<radio.RadioAlarm>) void {
+    const w = parts() else { return }
+    if !AlarmsAvailable() {
+        ShowRadioError(tr("Alarms Need Clock"), tr("Radio alarms require Clock."))
+        return
+    }
+    const isNew = existing.IsNone()
+    const before = match existing {
+        Some(alarm): alarm.Clone()
+        None: radio.NewRadioAlarm()
+    }
+    const choices = alarmChoices(existing)
+    const dialog = sinty.NewConfirmDialog(w.window.Window,
+        if isNew { tr("New Radio Alarm") } else { tr("Edit Radio Alarm") }, "", "", tr("Save"), .Suggested)
+    dialog.Dialog.Window.SetDefaultSize(420, 0)
+    const picker = sinty.NewTimePicker(if isNew { "07:00" } else { before.TimeText() })
+    picker.Root.SetHalign(.Center)
+    picker.Root.SetMarginBottom(8)
+    dialog.CustomArea().Append(picker.Root)
+
+    const group = sinty.NewDescribedPreferencesGroup(tr("Alarm"), if choices.Len() == 0 {
+        tr("No stations in the library.")
+    } else {
+        tr("Clock starts Radio on this station.")
+    })
+    var options = col.NewVec<sinty.AppSettingOption>()
+    choices.Each(fn(at i32, station radio.Station) void capture(&options) {
+        discard at
+        options.Push(option(station.Key(), station.Name))
+    })
+    const first = if choices.Len() > 0 { col.At(choices, 0).Key() } else { "" }
+    const stationChoice = sinty.NewOptionsSelectionRow(tr("Station"), options, first)
+    stationChoice.OnSelected(fn(id String) void capture(stationChoice) {
+        stationChoice.SetCurrentValue(id)
+        stationChoice.Expander.SetExpanded(false)
+    })
+    group.AddRow(stationChoice.Row())
+    setDraftDays(if isNew { radio.Weekdays() } else { before.Days })
+    addRepeat(group)
+    dialog.CustomArea().Append(group.Root)
+    dialog.SetPrimarySensitive(choices.Len() > 0)
+    dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($choices, $before, picker, stationChoice) {
+        if answer != .Primary return
+        const at = radio.StationIndex(choices, stationChoice.CurrentValue())
+        if at < 0 return
+        var alarm = before.Clone()
+        const time = texts.Cut(picker.Time(), ":")
+        alarm.Hour = clampedTime(time.Before, 23)
+        alarm.Minute = if time.Found { clampedTime(time.After, 59) } else { 0 }
+        alarm.Days = draftDays() & radio.EveryDay()
+        alarm.Enabled = true
+        discard SaveAlarm($alarm, col.At(choices, at))
+        const problem = AlarmProblem()
+        if problem != "" { ShowRadioError(tr("Alarm Saved, but Clock Failed to Start"), problem) }
+        NavigateRoot("alarms")
+    })
+    dialog.Present()
+}

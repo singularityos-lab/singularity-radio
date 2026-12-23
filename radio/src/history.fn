@@ -1,0 +1,175 @@
+package radio
+
+import sinty.collections as col
+import sinty.json as json
+import sit.gio as gio
+import std.json as tree
+import std.text
+import texts
+
+/// A song heard on a station.
+struct HistoryEntry implements col.Cloner<HistoryEntry> {
+    Title String
+    Station String
+    StationKey String
+    Time i64
+
+    fn Clone(self) HistoryEntry {
+        HistoryEntry {
+            Title = text.Copy(self.Title) Station = text.Copy(self.Station) StationKey = text.Copy(self.StationKey)
+            Time = self.Time
+        }
+    }
+
+    fn writeJson(self, &writer json.Writer) void {
+        writer.BeginObject()
+        writeText(&writer, "title", self.Title)
+        writeText(&writer, "station", self.Station)
+        writeText(&writer, "station_key", self.StationKey)
+        writeWhole(&writer, "time", self.Time)
+        writer.EndObject()
+    }
+
+    fn SameAs(self, title String, key String) bool {
+        self.StationKey == key && gio.Utf8Casefold(self.Title) == gio.Utf8Casefold(CleanText(title))
+    }
+}
+
+fn takeTime(&members json.Members) i64 {
+    const value = members.Take("time") else { return 0 }
+    const whole = json.IntOf(value)
+    match value {
+        Number(spelling): if wholeSpelling(spelling) { whole } else { 0 }
+        _: 0
+    }
+}
+
+fn entryFrom($object own tree.Object) Option<HistoryEntry> {
+    var members = json.MembersOf($object)
+    const entry = HistoryEntry {
+        Title = CleanText(takeText(&members, "title"))
+        Station = CleanText(takeText(&members, "station"))
+        StationKey = takeTrimmed(&members, "station_key")
+        Time = takeTime(&members)
+    }
+    if entry.Title == "" || entry.Time <= 0 return .None
+    .Some(entry)
+}
+
+/// How many songs the history keeps.
+fn HistoryLimit() i32 { 500 }
+
+/// The songs heard, newest first, saved after every change.
+struct History {
+    Entries col.Vec<HistoryEntry>
+    Error String
+    path String
+
+    /// Notes a song at a time in seconds, now when it is zero; a repeat of the last one is skipped.
+    fn Record(&self, title String, station String, key String, time i64) bool {
+        const clean = CleanText(title)
+        if clean == "" return false
+        if self.Entries.Len() > 0 && col.At(self.Entries, 0).SameAs(clean, key) return false
+        const entry = HistoryEntry {
+            Title = clean Station = CleanText(station) StationKey = text.Copy(key)
+            Time = if time > 0 { time } else { gio.GetRealTime() / 1000000 }
+        }
+        self.Entries.Insert(0, $entry)
+        while self.Entries.Len() > HistoryLimit() { discard self.Entries.RemoveAt(self.Entries.Len() - 1) }
+        discard self.Save()
+        true
+    }
+
+    fn Remove(&self, entry HistoryEntry) void {
+        var found = -1
+        self.Entries.Each(fn(at i32, item HistoryEntry) void capture(&found, entry) {
+            if found < 0 && item.Time == entry.Time && item.Title == entry.Title && item.StationKey == entry.StationKey {
+                found = at
+            }
+        })
+        if found < 0 return
+        discard self.Entries.RemoveAt(found)
+        discard self.Save()
+    }
+
+    fn Clear(&self) void {
+        self.Entries = col.NewVec<HistoryEntry>()
+        discard self.Save()
+    }
+
+    fn Save(&self) bool {
+        var writer = json.NewWriter(false)
+        writer.BeginObject()
+        writeWhole(&writer, "version", 1)
+        writer.SetMemberName("entries")
+        writer.BeginArray()
+        self.Entries.Each(fn(at i32, entry HistoryEntry) void capture(&writer) {
+            discard at
+            entry.writeJson(&writer)
+        })
+        writer.EndArray()
+        writer.EndObject()
+        self.Error = writeFile(self.path, writer.Text())
+        self.Error == ""
+    }
+}
+
+/// Reads the entries of a history file.
+fn ParseHistory(source String) Result<col.Vec<HistoryEntry>, String> {
+    var entries = col.NewVec<HistoryEntry>()
+    const root = parseText(source) else problem { return .Err(problem) }
+    match root {
+        Object(found): {
+            var members = json.MembersOf($found)
+            match members.Take("entries") {
+                Some(list): { readEntries(&entries, $list) }
+                None: {}
+            }
+        }
+        _: {}
+    }
+    .Ok(entries)
+}
+
+fn readEntries(&entries col.Vec<HistoryEntry>, $list tree.Value) void {
+    const listed = objectsOf($list) else { return }
+    var objects = listed
+    while entries.Len() < HistoryLimit() {
+        const value = objects.PopFront() else { break }
+        const found = objectOf($value) else { continue }
+        const entry = entryFrom($found) else { continue }
+        const count = entries.Len()
+        if count > 0 && col.At(entries, count - 1).SameAs(entry.Title, entry.StationKey) { continue }
+        entries.Push($entry)
+    }
+}
+
+/// Loads the history saved in a file.
+fn OpenHistory(path String) History {
+    var history = History { Entries = col.NewVec<HistoryEntry>() Error = "" path = text.Copy(path) }
+    if !gio.FileTest(path, gio.FileTestExists()) return history
+    const data = gio.FileGetContents(path) else problem {
+        history.Error = text.Copy(problem.Message)
+        return history
+    }
+    const source = data.Text() else {
+        history.Error = "Invalid UTF-8 encoded text"
+        return history
+    }
+    const entries = ParseHistory(source) else problem {
+        history.Error = problem
+        return history
+    }
+    history.Entries = entries
+    history
+}
+
+/// Gives the address that searches a title with a search engine.
+fn SearchUrl(engine String, title String) String {
+    const query = gio.UriEscapeString(texts.Trim(title), "", false)
+    if engine == "google" return "https://www.google.com/search?q=" + query
+    if engine == "bing" return "https://www.bing.com/search?q=" + query
+    if engine == "startpage" return "https://www.startpage.com/do/search?q=" + query
+    if engine == "ecosia" return "https://www.ecosia.org/search?q=" + query
+    "https://duckduckgo.com/?q=" + query
+}

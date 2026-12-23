@@ -1,0 +1,310 @@
+package main
+
+import radio
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit
+import texts
+
+struct radioApp implements sinty.AppState<radioApp> {
+    host sinty.AppHost
+
+    fn Startup(&self, host sinty.AppHost) void {
+        discard self.host
+        LoadStyle()
+        StartSession(host)
+        StartMpris(
+            fn(address String) void { if OpenedWindow().IsSome() { PlayAddress(address) } },
+            fn() void capture(host) { showWindow(host) },
+            fn() void { quitAll() }
+        )
+        InstallIntents(host)
+        host.Application.SetMenubar(radioMenu())
+        addActions(host)
+        host.Application.SetAbout(sinty.AboutInfo {
+            Name = tr("Radio")
+            Icon = "dev.sinty.radio"
+            Version = "0.1.0"
+            Description = tr("Internet radio from around the world.")
+            Website = "https://github.com/singularityos-lab/singularity-desktop"
+            License = tr("GNU General Public License, version 3 only")
+            Credits = tr("Station directory by radio-browser.info")
+        })
+        addAccels(host.Application)
+    }
+
+    fn CommandLine(&self, arguments texts.List, directory String) Option<sinty.StartupRequest> {
+        discard self.host
+        if !arguments.Contains("--play-last") return sinty.CommandLineRequest(arguments, directory)
+        playLast(self.host)
+        .None
+    }
+
+    fn BuildPlan(&self, $request sinty.StartupRequest) sinty.StartupPlan<radioApp> {
+        discard self.host
+        if sinty.IsServiceRequest(request) return sinty.ServicePlan<radioApp>("radio-1")
+        sinty.SingleTaskPlan<radioApp>("radio-1", "window", .Shell, fn(&app radioApp, context sinty.StartupContext) Result<void, sinty.StartupError> {
+            showWindow(app.host)
+            match OpenedWindow() {
+                Some(window): { context.SetWindow(.Some(window.Window)) }
+                None: {}
+            }
+            .Ok
+        })
+    }
+
+    fn HandleRequest(&self, $request sinty.StartupRequest) void {
+        discard request
+        showWindow(self.host)
+    }
+
+    fn Message(&self, code u64, $item Option<sinty.EventItem>) void {
+        discard self.host
+        if code != dockCode() return
+        const chosen = item else { return }
+        RunDockEntry(sinty.ItemText(chosen))
+    }
+
+    fn Shutdown(&self) void {
+        discard self.host
+        StopSession()
+    }
+
+    fn SaveModel(&self) sinty.Variant {
+        discard self.host
+        SaveRadioModel()
+    }
+
+    fn RestoreModel(&self, model sinty.Variant) Result<void, sinty.MigrationError> {
+        discard self.host
+        RestoreRadioModel(model)
+        .Ok
+    }
+
+    fn WindowKind(&self, window sit.Window) String {
+        discard self.host
+        if isRadioWindow(window) { "radio" } else { "" }
+    }
+
+    fn SaveWindow(&self, window sit.Window) sinty.Variant {
+        discard self.host
+        discard window
+        SaveRadioWindow()
+    }
+
+    fn RebuildWindow(&self, kind String, data sinty.Variant) Option<sit.Window> {
+        if kind != "radio" return .None
+        match OpenedWindow() {
+            Some(open): { open.Destroy() }
+            None: {}
+        }
+        const window = OpenRadioWindow(self.host)
+        RestoreRadioWindow(data)
+        .Some(window.Window)
+    }
+}
+
+fn isRadioWindow(window sit.Window) bool {
+    const open = OpenedWindow() else { return false }
+    sinty.WidgetKey(open.Window) == sinty.WidgetKey(window)
+}
+
+fn showWindow(host sinty.AppHost) void {
+    OpenRadioWindow(host).Present()
+    DropBackground()
+}
+
+fn quitAll() void {
+    match OpenedWindow() {
+        Some(open): { open.Window.Close() }
+        None: {}
+    }
+    DropBackground()
+}
+
+fn playLast(host sinty.AppHost) void {
+    const recent = recentStations()
+    if recent.Len() > 0 {
+        PlayInBackground(col.At(recent, 0))
+        return
+    }
+    const kept = favorites()
+    if kept.Len() > 0 { PlayInBackground(col.At(kept, 0)) } else { showWindow(host) }
+}
+
+/// Packs what plays for a move to another device.
+fn SaveRadioModel() sinty.Variant {
+    var model = sinty.NewVariantBuilder("a{sv}")
+    const station = match CurrentStation() {
+        Some(found): found.ToText()
+        None: ""
+    }
+    model.AddEntry("station", sinty.VariantText(station))
+    model.AddEntry("state", sinty.VariantInt32(PlayStateNumber(PlayerPhase())))
+    model.AddEntry("failure", sinty.VariantText(PlayerFailure()))
+    model.AddEntry("muted", sinty.VariantBool(PlayerMuted()))
+    model.AddEntry("sleep", SaveSleep())
+    model.End()
+}
+
+/// Goes on with what another device was playing.
+fn RestoreRadioModel(model sinty.Variant) void {
+    match model.Lookup("muted") {
+        Some(muted): { if muted.Is("b") { SetPlayerMuted(muted.Bool()) } }
+        None: {}
+    }
+    const saved = model.LookupText("station", "")
+    const state = match model.Lookup("state") {
+        Some(number): if number.Is("i") { PlayStateOf(number.Int32()) } else { PlayState.Stopped }
+        None: PlayState.Stopped
+    }
+    const station = if saved != "" { radio.StationFromText(saved) } else { .None }
+    match station {
+        Some(found): { restoreStation(found, state, model.LookupText("failure", "")) }
+        None: { if CurrentStation().IsSome() { StopPlayer() } }
+    }
+    match model.Lookup("sleep") {
+        Some(timer): { if timer.Is("(isxx)") { RestoreSleep(timer) } }
+        None: {}
+    }
+}
+
+fn restoreStation(station radio.Station, state PlayState, failure String) void {
+    const same = isCurrent(station)
+    match state {
+        Failed: {
+            if same && phaseIs(.Failed) return
+            ConnectStation(station)
+            FailPlayer(failure)
+        }
+        Paused: { restoreQuiet(station, same) }
+        Stopped: { restoreQuiet(station, same) }
+        _: { if !same || !PlayerActive() { PlayStation(station) } }
+    }
+}
+
+fn restoreQuiet(station radio.Station, same bool) void {
+    if same {
+        if !phaseIs(.Paused) { PausePlayer() }
+        return
+    }
+    if CurrentStation().IsSome() { StopPlayer() }
+    CueStation(station)
+}
+
+fn addActions(host sinty.AppHost) void {
+    discard host.AddCommand("quit", fn() void { quitAll() })
+    discard host.AddCommand("settings", fn() void { discard sinty.OpenAppSettings("dev.sinty.radio") })
+    discard host.AddValueCommand("play-station", "s", fn(value sinty.Variant) void capture(host) {
+        showWindow(host)
+        PlayKey(value.Text())
+    })
+    discard host.AddValueCommand("play-favorite", "s", fn(value sinty.Variant) void {
+        const station = FindStation(value.Text()) else { return }
+        PlayInBackground(station)
+    })
+    discard host.AddCommand("play-last", fn() void capture(host) { playLast(host) })
+}
+
+fn addAccels(application sinty.Application) void {
+    application.SetAccels("app.quit", ["<Control>q"])
+    application.SetAccels("app.settings", ["<Control>comma"])
+    application.SetAccels("win.new-alarm", ["<Control><Shift>n"])
+    application.SetAccels("win.copy-title", ["<Control><Shift>c"])
+    application.SetAccels("win.search-title", ["<Control><Shift>f"])
+    application.SetAccels("win.show-history", ["<Control>5"])
+    application.SetAccels("win.show-alarms", ["<Control>6"])
+    application.SetAccels("win.close", ["<Control>w"])
+    application.SetAccels("win.toggle-sidebar", ["F9"])
+    application.SetAccels("win.sleep-timer", ["<Control>t"])
+    application.SetAccels("win.cancel-sleep", ["<Control><Shift>t"])
+    application.SetAccels("win.add-custom", ["<Control>n"])
+    application.SetAccels("win.find", ["<Control>f"])
+    application.SetAccels("win.toggle-library", ["<Control>d"])
+    application.SetAccels("win.show-library", ["<Control>1"])
+    application.SetAccels("win.show-recent", ["<Control>2"])
+    application.SetAccels("win.show-popular", ["<Control>3"])
+    application.SetAccels("win.show-local", ["<Control>4"])
+    application.SetAccels("win.back", ["<Alt>Left"])
+    application.SetAccels("win.reload", ["<Control>r", "F5"])
+    application.SetAccels("win.play-pause", ["<Control>space"])
+    application.SetAccels("win.stop", ["<Control>period"])
+    application.SetAccels("win.previous", ["<Control>Page_Up"])
+    application.SetAccels("win.next", ["<Control>Page_Down"])
+    application.SetAccels("win.volume-up", ["<Control>Up"])
+    application.SetAccels("win.volume-down", ["<Control>Down"])
+    application.SetAccels("win.mute", ["<Control>m"])
+}
+
+fn line(label String, command String) sinty.MenuLine { sinty.NewMenuLine(label, command) }
+
+fn radioMenu() sit.Menu {
+    const menu = sit.NewMenu()
+    const file = sit.NewMenu()
+    file.AppendSection(.None, sinty.MenuOf([
+        line(tr("Add Custom Station…"), "win.add-custom"), line(tr("New Radio Alarm…"), "win.new-alarm")
+    ]))
+    file.AppendSection(.None, sinty.MenuOf([line(tr("Close Window"), "win.close"), line(tr("Quit"), "app.quit")]))
+    menu.AppendSubmenu(.Some(tr("File")), file)
+    const editing = sit.NewMenu()
+    editing.AppendSection(.None, sinty.MenuOf([line(tr("Find"), "win.find")]))
+    editing.AppendSection(.None, sinty.MenuOf([
+        line(tr("Add to Library"), "win.toggle-library"), line(tr("Copy Stream Address"), "win.copy-stream")
+    ]))
+    editing.AppendSection(.None, sinty.MenuOf([
+        line(tr("Copy Song Title"), "win.copy-title"), line(tr("Search the Web for Song"), "win.search-title")
+    ]))
+    editing.AppendSection(.None, sinty.MenuOf([
+        line(tr("Clear Recently Played"), "win.clear-recent"), line(tr("Clear History"), "win.clear-history")
+    ]))
+    editing.AppendSection(.None, sinty.MenuOf([line(tr("Settings"), "app.settings")]))
+    menu.AppendSubmenu(.Some(tr("Edit")), editing)
+    menu.AppendSubmenu(.Some(tr("View")), viewMenu())
+    menu.AppendSubmenu(.Some(tr("Playback")), playbackMenu())
+    menu.AppendSubmenu(.Some(tr("Help")), sinty.MenuOf([line(tr("About Radio"), "app.about")]))
+    menu
+}
+
+fn viewMenu() sit.Menu {
+    const menu = sit.NewMenu()
+    menu.AppendSection(.None, sinty.MenuOf([
+        line(tr("Library"), "win.show-library"), line(tr("Recently Played"), "win.show-recent"),
+        line(tr("History"), "win.show-history"), line(tr("Alarms"), "win.show-alarms")
+    ]))
+    menu.AppendSection(.None, sinty.MenuOf([
+        line(tr("Popular"), "win.show-popular"), line(tr("Near You"), "win.show-local"),
+        line(tr("Genres"), "win.show-genres"), line(tr("Countries"), "win.show-countries"),
+        line(tr("Languages"), "win.show-languages")
+    ]))
+    menu.AppendSection(.None, sinty.MenuOf([line(tr("Back"), "win.back"), line(tr("Reload"), "win.reload")]))
+    menu.AppendSection(.None, sinty.MenuOf([line(tr("Show Sidebar"), "win.toggle-sidebar")]))
+    menu
+}
+
+fn playbackMenu() sit.Menu {
+    const menu = sit.NewMenu()
+    menu.AppendSection(.None, sinty.MenuOf([line(tr("Play or Pause"), "win.play-pause"), line(tr("Stop"), "win.stop")]))
+    menu.AppendSection(.None, sinty.MenuOf([
+        line(tr("Previous Station"), "win.previous"), line(tr("Next Station"), "win.next")
+    ]))
+    menu.AppendSection(.None, sinty.MenuOf([
+        line(tr("Volume Up"), "win.volume-up"), line(tr("Volume Down"), "win.volume-down"), line(tr("Mute"), "win.mute")
+    ]))
+    menu.AppendSection(.None, sinty.MenuOf([
+        line(tr("Sleep Timer…"), "win.sleep-timer"), line(tr("Cancel Sleep Timer"), "win.cancel-sleep")
+    ]))
+    menu
+}
+
+fn main(args [String]) i32 {
+    i18n.SetLocale("singularity-radio", i18n.ProgramLocaleDirectory())
+    var options = sinty.NewAppOptions("singularity-radio")
+    options.Add("play-last", "", tr("Play the last station without opening a window"), "")
+    match options.Settle(args) {
+        Some(status): { return status }
+        None: {}
+    }
+    sinty.RunApp<radioApp>("dev.sinty.radio", "singularity-radio", tr("Radio"), true, args,
+        fn(host sinty.AppHost) radioApp { radioApp { host = host } })
+}

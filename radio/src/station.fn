@@ -1,0 +1,490 @@
+package radio
+
+import sinty
+import sinty.collections as col
+import sinty.json as json
+import sit.gio as gio
+import std.format
+import std.json as tree
+import std.text
+import texts
+
+/// A radio station as the directory describes it, or one the user added.
+struct Station implements col.Cloner<Station> {
+    Uuid String
+    Name String
+    Url String
+    UrlResolved String
+    Homepage String
+    Favicon String
+    Tags String
+    Country String
+    CountryCode String
+    State String
+    Language String
+    Codec String
+    Bitrate i32
+    Votes i32
+    Clicks i32
+    Hls bool
+    LastCheckOk bool
+    Custom bool
+
+    fn Clone(self) Station {
+        Station {
+            Uuid = text.Copy(self.Uuid)
+            Name = text.Copy(self.Name)
+            Url = text.Copy(self.Url)
+            UrlResolved = text.Copy(self.UrlResolved)
+            Homepage = text.Copy(self.Homepage)
+            Favicon = text.Copy(self.Favicon)
+            Tags = text.Copy(self.Tags)
+            Country = text.Copy(self.Country)
+            CountryCode = text.Copy(self.CountryCode)
+            State = text.Copy(self.State)
+            Language = text.Copy(self.Language)
+            Codec = text.Copy(self.Codec)
+            Bitrate = self.Bitrate
+            Votes = self.Votes
+            Clicks = self.Clicks
+            Hls = self.Hls
+            LastCheckOk = self.LastCheckOk
+            Custom = self.Custom
+        }
+    }
+
+    /// Identifies the station in the lists.
+    fn Key(self) String {
+        if self.Uuid != "" return text.Copy(self.Uuid)
+        "custom:" + self.StreamUrl()
+    }
+
+    fn StreamUrl(self) String {
+        if self.UrlResolved != "" return text.Copy(self.UrlResolved)
+        text.Copy(self.Url)
+    }
+
+    /// Lists the tags without repeats, at most max of them unless it is zero.
+    fn TagList(self, max i32) texts.List {
+        var found = texts.NewList()
+        var known = texts.NewList()
+        const parts = texts.Split(self.Tags, 44)
+        var at = 0
+        while at < parts.Len() {
+            const tag = texts.Trim(parts.At(at))
+            at += 1
+            const folded = texts.Lower(tag)
+            if tag == "" || known.Contains(folded) continue
+            known.Append($folded)
+            found.Append($tag)
+            if max > 0 && found.Len() >= max break
+        }
+        found
+    }
+
+    fn FormatQuality(self) String {
+        var codec = gio.AsciiStrup(texts.Trim(self.Codec))
+        if codec == "UNKNOWN" { codec = "" }
+        if self.Bitrate > 0 && codec != "" return codec + " " + format.I32(self.Bitrate) + " kbps"
+        if self.Bitrate > 0 return format.I32(self.Bitrate) + " kbps"
+        codec
+    }
+
+    fn Location(self) String {
+        const state = texts.Trim(self.State)
+        const country = texts.Trim(self.Country)
+        if state != "" && country != "" return state + ", " + country
+        country
+    }
+
+    fn Subtitle(self) String {
+        var parts = texts.NewList()
+        const tags = self.TagList(3)
+        if tags.Len() > 0 { parts.Append(texts.Join(tags, ", ")) }
+        const country = texts.Trim(self.Country)
+        if country != "" { parts.Append($country) }
+        const quality = self.FormatQuality()
+        if quality != "" { parts.Append($quality) }
+        texts.Join(parts, " · ")
+    }
+
+    /// Writes the station as a JSON object.
+    fn WriteJson(self, &writer json.Writer) void {
+        writer.BeginObject()
+        self.writeMembers(&writer)
+        writer.EndObject()
+    }
+
+    fn writeMembers(self, &writer json.Writer) void {
+        writeText(&writer, "stationuuid", self.Uuid)
+        writeText(&writer, "name", self.Name)
+        writeText(&writer, "url", self.Url)
+        writeText(&writer, "url_resolved", self.UrlResolved)
+        writeText(&writer, "homepage", self.Homepage)
+        writeText(&writer, "favicon", self.Favicon)
+        writeText(&writer, "tags", self.Tags)
+        writeText(&writer, "country", self.Country)
+        writeText(&writer, "countrycode", self.CountryCode)
+        writeText(&writer, "state", self.State)
+        writeText(&writer, "language", self.Language)
+        writeText(&writer, "codec", self.Codec)
+        writeWhole(&writer, "bitrate", i64.From(self.Bitrate))
+        writeWhole(&writer, "votes", i64.From(self.Votes))
+        writeWhole(&writer, "clickcount", i64.From(self.Clicks))
+        writeWhole(&writer, "hls", if self.Hls { 1 } else { 0 })
+        writer.SetMemberName("custom")
+        writer.AddBooleanValue(self.Custom)
+    }
+
+    /// Gives the station as one line of JSON, with the result of its last check.
+    fn ToText(self) String {
+        var writer = json.NewWriter(false)
+        writer.BeginObject()
+        self.writeMembers(&writer)
+        writeWhole(&writer, "lastcheckok", if self.LastCheckOk { 1 } else { 0 })
+        writer.EndObject()
+        writer.Text()
+    }
+}
+
+fn writeText(&writer json.Writer, name String, value String) void {
+    writer.SetMemberName(name)
+    writer.AddStringValue(value)
+}
+
+fn writeWhole(&writer json.Writer, name String, value i64) void {
+    writer.SetMemberName(name)
+    writer.AddIntValue(value)
+}
+
+fn NewStation() Station {
+    Station {
+        Uuid = "" Name = "" Url = "" UrlResolved = "" Homepage = "" Favicon = "" Tags = "" Country = ""
+        CountryCode = "" State = "" Language = "" Codec = "" Bitrate = 0 Votes = 0 Clicks = 0
+        Hls = false LastCheckOk = true Custom = false
+    }
+}
+
+/// Reads what ToText wrote.
+fn StationFromText(source String) Option<Station> {
+    const parsed = tree.Parse(source) else { return .None }
+    match parsed {
+        Object(found): stationFrom($found)
+        _: .None
+    }
+}
+
+fn wholeSpelling(spelling String) bool {
+    !text.Contains(spelling, ".") && !text.Contains(spelling, "e") && !text.Contains(spelling, "E")
+}
+
+fn textOf(value tree.Value) String {
+    match value {
+        Text(content): text.Copy(content)
+        Number(spelling): if wholeSpelling(spelling) { format.I64(json.IntOf(value)) } else { "" }
+        _: ""
+    }
+}
+
+fn wholeOf(value tree.Value) i32 {
+    match value {
+        Text(content): sinty.ParseInt(content)
+        _: narrowed(json.IntOf(value))
+    }
+}
+
+fn narrowed(value i64) i32 {
+    const whole = i32.From(value) else { return 0 }
+    whole
+}
+
+fn takeText(&members json.Members, name String) String {
+    const value = members.Take(name) else { return "" }
+    textOf(value)
+}
+
+fn takeTrimmed(&members json.Members, name String) String { texts.Trim(takeText(&members, name)) }
+
+fn takeCount(&members json.Members, name String) i32 {
+    const value = members.Take(name) else { return 0 }
+    const count = wholeOf(value)
+    if count < 0 return 0
+    count
+}
+
+fn takeFlag(&members json.Members, name String) bool {
+    const value = members.Take(name) else { return false }
+    wholeOf(value) != 0
+}
+
+fn takeCustom(&members json.Members) bool {
+    const value = members.Take("custom") else { return false }
+    match value {
+        Bool(flag): flag
+        _: false
+    }
+}
+
+fn stationFrom($object own tree.Object) Option<Station> {
+    var members = json.MembersOf($object)
+    const checked = !members.Has("lastcheckok") || takeFlag(&members, "lastcheckok")
+    var station = Station {
+        Uuid = takeTrimmed(&members, "stationuuid")
+        Name = CleanText(takeText(&members, "name"))
+        Url = takeTrimmed(&members, "url")
+        UrlResolved = takeTrimmed(&members, "url_resolved")
+        Homepage = takeTrimmed(&members, "homepage")
+        Favicon = takeTrimmed(&members, "favicon")
+        Tags = takeTrimmed(&members, "tags")
+        Country = takeTrimmed(&members, "country")
+        CountryCode = gio.AsciiStrup(takeTrimmed(&members, "countrycode"))
+        State = takeTrimmed(&members, "state")
+        Language = takeTrimmed(&members, "language")
+        Codec = takeTrimmed(&members, "codec")
+        Bitrate = takeCount(&members, "bitrate")
+        Votes = takeCount(&members, "votes")
+        Clicks = takeCount(&members, "clickcount")
+        Hls = takeFlag(&members, "hls")
+        LastCheckOk = checked
+        Custom = takeCustom(&members)
+    }
+    if !IsStreamUrl(station.StreamUrl()) return .None
+    if station.Name == "" { station.Name = HostOf(station.StreamUrl()) }
+    .Some(station)
+}
+
+/// Drops control characters and folds every run of blanks into one space.
+fn CleanText(source String) String {
+    var clean = ""
+    var blank = false
+    var started = false
+    var at u64 = 0
+    const size = text.ByteLen(source)
+    while at < size {
+        const rune = texts.RuneAt(source, at)
+        const from = at
+        at += rune.Width
+        if rune.Code != 11 && rune.Code != 133 && texts.IsSpace(rune.Code) {
+            blank = true
+            continue
+        }
+        if texts.IsControl(rune.Code) || rune.Code == 65279 continue
+        if blank && started { clean += " " }
+        blank = false
+        started = true
+        clean += texts.Slice(source, from, at)
+    }
+    clean
+}
+
+fn hasAnyPrefix(value String, prefixes texts.List) bool {
+    var at = 0
+    while at < prefixes.Len() {
+        if text.StartsWith(value, prefixes.At(at)) return true
+        at += 1
+    }
+    false
+}
+
+fn wordList(joined String) texts.List { texts.Split(joined, 124) }
+
+fn IsStreamUrl(url String) bool {
+    hasAnyPrefix(texts.Lower(texts.Trim(url)), wordList("http://|https://|rtsp://|mms://|rtmp://"))
+}
+
+fn textOr(value Option<String>) String {
+    match value {
+        Some(found): text.Copy(found)
+        None: ""
+    }
+}
+
+fn HostOf(url String) String {
+    const parts = gio.ParseUri(texts.Trim(url)) else { return text.Copy(url) }
+    const host = textOr(parts.Host)
+    if host != "" { host } else { text.Copy(url) }
+}
+
+fn objectsOf($root tree.Value) Option<own tree.Array> {
+    match root {
+        Array(found): .Some(found)
+        _: .None
+    }
+}
+
+fn objectOf($value tree.Value) Option<own tree.Object> {
+    match value {
+        Object(found): .Some(found)
+        _: .None
+    }
+}
+
+/// Reads the stations of an answer of the directory, each one once.
+fn ParseStations($root tree.Value) col.Vec<Station> {
+    var stations = col.NewVec<Station>()
+    var seen = col.NewMap<bool>()
+    const listed = objectsOf($root) else { return stations }
+    var entries = listed
+    while true {
+        const value = entries.PopFront() else { break }
+        const found = objectOf($value) else { continue }
+        const station = stationFrom($found) else { continue }
+        const key = station.Key()
+        if seen.Has(key) { continue }
+        seen.Set(key, true)
+        stations.Push($station)
+    }
+    stations
+}
+
+/// Reads the names of the directory servers.
+fn ParseServers($root tree.Value) texts.List {
+    var names = texts.NewList()
+    const listed = objectsOf($root) else { return names }
+    var entries = listed
+    while true {
+        const value = entries.PopFront() else { break }
+        const found = objectOf($value) else { continue }
+        var members = json.MembersOf($found)
+        const name = texts.Lower(takeTrimmed(&members, "name"))
+        if name == "" || !text.EndsWith(name, ".api.radio-browser.info") || names.Contains(name) { continue }
+        names.Append($name)
+    }
+    names
+}
+
+/// A country, language or tag with the number of its stations.
+struct Facet implements col.Cloner<Facet> {
+    Name String
+    Code String
+    Count i32
+
+    fn Clone(self) Facet { Facet { Name = text.Copy(self.Name) Code = text.Copy(self.Code) Count = self.Count } }
+}
+
+fn ParseFacets($root tree.Value, minimum i32) col.Vec<Facet> {
+    var facets = col.NewVec<Facet>()
+    const listed = objectsOf($root) else { return facets }
+    var entries = listed
+    while true {
+        const value = entries.PopFront() else { break }
+        const found = objectOf($value) else { continue }
+        var members = json.MembersOf($found)
+        const name = CleanText(takeText(&members, "name"))
+        const country = takeText(&members, "iso_3166_1")
+        const language = takeText(&members, "iso_639")
+        const count = sinty.ParseInt(takeText(&members, "stationcount"))
+        if name == "" || count < minimum { continue }
+        facets.Push(Facet { Name = name Code = if country != "" { country } else { language } Count = count })
+    }
+    facets
+}
+
+fn findFrom(source String, wanted String, from u64) Option<u64> {
+    const size = text.ByteLen(source)
+    const length = text.ByteLen(wanted)
+    var at = from
+    while at + length <= size {
+        if texts.Slice(source, at, at + length) == wanted return .Some(at)
+        at += 1
+    }
+    .None
+}
+
+fn linkedStream(body String) Option<String> {
+    const lowered = texts.Lower(body)
+    var quote = 0
+    while quote < 2 {
+        const mark = if quote == 0 { "\"" } else { "'" }
+        quote += 1
+        var from u64 = 0
+        while true {
+            const found = findFrom(lowered, "href=" + mark, from) else { break }
+            const start = found + 6
+            const end = findFrom(body, mark, start) else { break }
+            const address = texts.Trim(texts.Replace(texts.Slice(body, start, end), "&amp;", "&"))
+            if IsStreamUrl(address) return .Some(address)
+            from = end
+        }
+    }
+    .None
+}
+
+/// Finds the first stream a playlist names, in the pls, m3u, asx and xspf forms.
+fn ParsePlaylist(source String) Option<String> {
+    const body = texts.Trim(source)
+    if text.StartsWith(body, "<") return linkedStream(body)
+    const lines = texts.Split(body, 10)
+    var at = 0
+    while at < lines.Len() {
+        const line = texts.Trim(lines.At(at))
+        at += 1
+        if line == "" || text.StartsWith(line, "#") || text.StartsWith(line, "[") continue
+        const halves = texts.Cut(line, "=")
+        if halves.Found && halves.Before != "" && text.StartsWith(texts.Lower(texts.Trim(halves.Before)), "file") {
+            const value = texts.Trim(halves.After)
+            if IsStreamUrl(value) return .Some(value)
+            continue
+        }
+        if IsStreamUrl(line) return .Some(line)
+    }
+    .None
+}
+
+fn IsPlaylistUrl(url String) bool {
+    const halves = texts.Cut(texts.Lower(url), "?")
+    const path = text.Copy(halves.Before)
+    text.EndsWith(path, ".pls") || text.EndsWith(path, ".m3u") || text.EndsWith(path, ".asx") || text.EndsWith(path, ".xspf")
+}
+
+fn withoutFirst(value String) String { texts.Slice(value, 1, text.ByteLen(value)) }
+
+fn withoutLast(value String) String { texts.Slice(value, 0, text.ByteLen(value) - 1) }
+
+/// Cleans the title a stream announces; nothing when it says nothing useful.
+fn CleanTitle(raw String, stationName String) Option<String> {
+    var title = text.Copy(raw)
+    if text.StartsWith(title, "StreamTitle=") {
+        title = texts.Slice(title, 12, text.ByteLen(title))
+        if text.StartsWith(title, "'") {
+            const end = findFrom(title, "';", 0)
+            title = match end {
+                Some(at): if at > 0 { texts.Slice(title, 1, at) } else { withoutFirst(title) }
+                None: withoutFirst(title)
+            }
+        }
+        if text.EndsWith(title, "'") { title = withoutLast(title) }
+    }
+    title = CleanText(title)
+    while text.StartsWith(title, "-") || text.StartsWith(title, "|") { title = texts.Trim(withoutFirst(title)) }
+    while text.EndsWith(title, "-") || text.EndsWith(title, "|") { title = texts.Trim(withoutLast(title)) }
+    if title == "" return .None
+    const lowered = texts.Lower(title)
+    if wordList("unknown|unknown - unknown|n/a|null|untitled|-|live|stream").Contains(lowered) return .None
+    if stationName != "" && lowered == texts.Lower(texts.Trim(stationName)) return .None
+    .Some(title)
+}
+
+/// The artist and the track of a stream title.
+struct TitleParts {
+    Artist String
+    Track String
+}
+
+fn SplitTitle(title String) TitleParts {
+    const halves = texts.Cut(title, " - ")
+    if halves.Found && halves.Before != "" && halves.After != "" {
+        return TitleParts { Artist = texts.Trim(halves.Before) Track = texts.Trim(halves.After) }
+    }
+    TitleParts { Artist = "" Track = text.Copy(title) }
+}
+
+fn copied(list texts.List) texts.List {
+    var copy = texts.NewList()
+    var at = 0
+    while at < list.Len() {
+        copy.Append(list.At(at))
+        at += 1
+    }
+    copy
+}

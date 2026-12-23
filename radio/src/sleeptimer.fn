@@ -1,0 +1,169 @@
+package radio
+
+import reals
+import sinty
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+enum SleepMode {
+    Off
+    Minutes
+    EndOfSong
+}
+
+fn sleepModeNumber(mode SleepMode) i32 {
+    match mode {
+        Off: 0
+        Minutes: 1
+        EndOfSong: 2
+    }
+}
+
+fn sleepModeOf(number i32) SleepMode {
+    if number == 1 return .Minutes
+    if number == 2 return .EndOfSong
+    .Off
+}
+
+fn second() i64 { 1000000 }
+
+/// How many seconds the volume takes to fall at the end of a timer.
+fn FadeSeconds() i32 { 30 }
+
+/// How many seconds the volume takes to fall after the last song.
+fn SongFadeSeconds() i32 { 5 }
+
+/// Stops the radio after some minutes or at the end of a song. Times are monotonic, in microseconds.
+struct SleepTimer {
+    Mode SleepMode
+    /// The share of the volume left while the timer fades out.
+    Level f64
+    deadline i64
+    songEnd i64
+    wallDeadline i64
+    wallSongEnd i64
+    song String
+
+    fn Active(self) bool { sleepModeNumber(self.Mode) != 0 }
+
+    fn StartMinutes(&self, minutes i32, at i64) void {
+        self.Mode = .Minutes
+        self.deadline = at + i64.From(clamped(minutes, 1, 1440)) * 60 * second()
+        self.wallDeadline = gio.GetRealTime() + self.deadline - gio.GetMonotonicTime()
+        self.songEnd = -1
+        self.wallSongEnd = -1
+        self.Level = 1.0
+    }
+
+    /// Waits for the song to change; false when no song is known.
+    fn StartEndOfSong(&self, title String) bool {
+        if texts.Trim(title) == "" return false
+        self.Mode = .EndOfSong
+        self.song = text.Copy(title)
+        self.songEnd = -1
+        self.wallSongEnd = -1
+        self.Level = 1.0
+        true
+    }
+
+    /// Takes note of a new song; true when that starts the last seconds.
+    fn SongChanged(&self, title String, at i64) bool {
+        if sleepModeNumber(self.Mode) != 2 || self.songEnd >= 0 || title == self.song return false
+        self.songEnd = at
+        self.wallSongEnd = gio.GetRealTime() + at - gio.GetMonotonicTime()
+        true
+    }
+
+    /// Turns the timer off; false when it already was.
+    fn Cancel(&self) bool {
+        if !self.Active() return false
+        self.Mode = .Off
+        self.Level = 1.0
+        self.songEnd = -1
+        true
+    }
+
+    fn SaveState(self) sinty.Variant {
+        var builder = sinty.NewVariantBuilder("(isxx)")
+        builder.Add(sinty.VariantInt32(sleepModeNumber(self.Mode)))
+        builder.Add(sinty.VariantText(self.song))
+        builder.Add(sinty.VariantInt64(self.wallDeadline))
+        builder.Add(sinty.VariantInt64(self.wallSongEnd))
+        builder.End()
+    }
+
+    fn RestoreState(&self, state sinty.Variant) void {
+        const mode = sleepModeOf(state.At(0).Int32())
+        if sleepModeNumber(mode) == 0 {
+            discard self.Cancel()
+            return
+        }
+        const offset = gio.GetMonotonicTime() - gio.GetRealTime()
+        self.Mode = mode
+        self.song = state.At(1).Text()
+        self.wallDeadline = state.At(2).Int64()
+        self.deadline = self.wallDeadline + offset
+        self.wallSongEnd = state.At(3).Int64()
+        self.songEnd = if self.wallSongEnd >= 0 { self.wallSongEnd + offset } else { -1 }
+        self.Level = 1.0
+    }
+
+    /// The seconds left, or -1 while they are unknown.
+    fn Remaining(self, at i64) i32 {
+        const left = match self.Mode {
+            Off: { return -1 }
+            Minutes: self.deadline - at
+            EndOfSong: {
+                if self.songEnd < 0 return -1
+                self.songEnd + i64.From(SongFadeSeconds()) * second() - at
+            }
+        }
+        const kept i64 = if left > 0 { left } else { 0 }
+        narrowed((kept + second() - 1) / second())
+    }
+
+    /// Moves the fade on; true once the time is up. The level then stays at zero until Settle.
+    fn Update(&self, at i64) bool {
+        const fade = match self.Mode {
+            Off: { return false }
+            Minutes: FadeSeconds()
+            EndOfSong: SongFadeSeconds()
+        }
+        const minutes = sleepModeNumber(self.Mode) == 1
+        if !minutes && self.songEnd < 0 return false
+        const left = if minutes { self.deadline - at } else { self.songEnd + i64.From(fade) * second() - at }
+        self.Level = FadeLevel(left, fade)
+        if left > 0 return false
+        self.Mode = .Off
+        self.songEnd = -1
+        true
+    }
+
+    /// Gives the volume back once the radio stopped.
+    fn Settle(&self) void {
+        if !self.Active() { self.Level = 1.0 }
+    }
+}
+
+fn NewSleepTimer() SleepTimer {
+    SleepTimer { Mode = .Off Level = 1.0 deadline = 0 songEnd = -1 wallDeadline = 0 wallSongEnd = -1 song = "" }
+}
+
+fn FadeLevel(left i64, fadeSeconds i32) f64 {
+    if left <= 0 return 0.0
+    const span = i64.From(fadeSeconds) * second()
+    if left >= span return 1.0
+    reals.Of(left) / reals.Of(span)
+}
+
+fn twoDigits(value i32) String { if value < 10 { "0" + format.I32(value) } else { format.I32(value) } }
+
+fn FormatRemaining(seconds i32) String {
+    const left = if seconds > 0 { seconds } else { 0 }
+    const hours = left / 3600
+    const minutes = left % 3600 / 60
+    if hours > 0 return format.I32(hours) + ":" + twoDigits(minutes) + ":" + twoDigits(left % 60)
+    format.I32(minutes) + ":" + twoDigits(left % 60)
+}

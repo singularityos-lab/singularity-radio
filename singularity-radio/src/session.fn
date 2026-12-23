@@ -1,0 +1,513 @@
+package main
+
+import radio
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+/// What changed among the things the app keeps.
+enum SessionChange {
+    Library
+    History
+    Sleep
+    SleepMode
+}
+
+struct sessionState {
+    host Option<sinty.AppHost>
+    library radio.Library
+    history radio.History
+    sleep radio.SleepTimer
+    tick u32
+    servers radio.Servers
+    settings Option<gio.Settings>
+    held bool
+    dockLabel String
+    menu Option<sinty.DockMenu>
+    listeners col.Vec<sinty.Callback<SessionChange>>
+}
+
+@threadlocal
+var session sessionState = sessionState {
+    host = .None library = radio.OpenLibrary("") history = radio.OpenHistory("") sleep = radio.NewSleepTimer() tick = 0 servers = radio.NewServers()
+    settings = .None held = false dockLabel = "" menu = .None listeners = col.NewVec<sinty.Callback<SessionChange>>()
+}
+
+fn dockCode() u64 { 1 }
+
+/// Opens what the app keeps between runs and starts the player.
+fn StartSession(host sinty.AppHost) void {
+    var library Option<radio.Library> = .Some(radio.OpenLibrary(radio.DataFile("library.json")))
+    var history Option<radio.History> = .Some(radio.OpenHistory(radio.DataFile("history.json")))
+    var settings = sinty.SafeSettings("dev.sinty.radio")
+    session.Edit(fn(&state sessionState) void capture(host, &library, &history, &settings) {
+        state.host = .Some(host)
+        match replace library with .None {
+            Some(found): { state.library = $found }
+            None: {}
+        }
+        match replace history with .None {
+            Some(found): { state.history = $found }
+            None: {}
+        }
+        state.settings = replace settings with .None
+    })
+    OpenIcons()
+    OpenPlayer()
+    OpenAlarms(fn() void { alarmsMoved() })
+    OnPlayerChange(fn(change PlayerChange) void { followPlayer(change) })
+    match host.Application.Bus() {
+        Some(bus): {
+            var menu Option<sinty.DockMenu> = .Some(sinty.NewDockMenu(bus, "dev.sinty.radio", host.Emitter(), dockCode()))
+            session.Edit(fn(&state sessionState) void capture(&menu) { state.menu = replace menu with .None })
+        }
+        None: {}
+    }
+    publishDockMenu()
+}
+
+/// Ends playback and takes the player off the bus.
+fn StopSession() void {
+    stopTicking()
+    ReleasePlayer()
+    StopMpris()
+    session.Edit(fn(&state sessionState) void { state.menu = .None })
+}
+
+/// Calls a handler after every change of the lists or of the sleep timer.
+fn OnSessionChange($handler fn(SessionChange) void) void {
+    var pending Option<sinty.Callback<SessionChange>> = .Some(sinty.NewCallback<SessionChange>($handler))
+    session.Edit(fn(&state sessionState) void capture(&pending) {
+        const callback = replace pending with .None else { return }
+        state.listeners.Push($callback)
+    })
+}
+
+fn tell(change SessionChange) void {
+    const listeners = session.With(fn(state sessionState) col.Vec<sinty.Callback<SessionChange>> {
+        var copies = col.NewVec<sinty.Callback<SessionChange>>()
+        state.listeners.Each(fn(at i32, callback sinty.Callback<SessionChange>) void capture(&copies) {
+            discard at
+            copies.Push(callback.Clone())
+        })
+        copies
+    })
+    listeners.Each(fn(at i32, callback sinty.Callback<SessionChange>) void capture(change) {
+        discard at
+        callback.Call(change)
+    })
+}
+
+fn sessionHost() Option<sinty.AppHost> { session.With(fn(state sessionState) Option<sinty.AppHost> { state.host }) }
+
+fn favorites() col.Vec<radio.Station> {
+    session.With(fn(state sessionState) col.Vec<radio.Station> {
+        col.CloneVec<radio.Station>(state.library.Favorites)
+    })
+}
+
+fn recentStations() col.Vec<radio.Station> {
+    session.With(fn(state sessionState) col.Vec<radio.Station> {
+        col.CloneVec<radio.Station>(state.library.Recent)
+    })
+}
+
+fn favoriteCount() i32 {
+    session.With(fn(state sessionState) i32 {
+        state.library.Favorites.Len()
+    })
+}
+
+fn recentCount() i32 {
+    session.With(fn(state sessionState) i32 {
+        state.library.Recent.Len()
+    })
+}
+
+fn libraryError() String {
+    session.With(fn(state sessionState) String {
+        text.Copy(state.library.Error)
+    })
+}
+
+fn isFavorite(station radio.Station) bool {
+    session.With(fn(state sessionState) bool capture(station) {
+        state.library.IsFavorite(station)
+    })
+}
+
+/// Finds a station among the favorites and the recent ones.
+fn FindStation(key String) Option<radio.Station> {
+    session.With(fn(state sessionState) Option<radio.Station> capture(key) {
+        state.library.Find(key)
+    })
+}
+
+/// Changes the library and tells everyone.
+fn EditLibrary(change fn(&radio.Library) void) void {
+    session.Edit(fn(&state sessionState) void capture(change) {
+        change(&state.library)
+    })
+    publishDockMenu()
+    tell(.Library)
+}
+
+fn toggleFavorite(station radio.Station) void {
+    EditLibrary(fn(&library radio.Library) void capture(station) { library.ToggleFavorite(station) })
+}
+
+fn addFavorite(station radio.Station) void {
+    EditLibrary(fn(&library radio.Library) void capture(station) { library.AddFavorite(station) })
+}
+
+fn songs() col.Vec<radio.HistoryEntry> {
+    session.With(fn(state sessionState) col.Vec<radio.HistoryEntry> {
+        col.CloneVec<radio.HistoryEntry>(state.history.Entries)
+    })
+}
+
+fn songCount() i32 {
+    session.With(fn(state sessionState) i32 {
+        state.history.Entries.Len()
+    })
+}
+
+/// Changes the history and tells everyone.
+fn EditHistory(change fn(&radio.History) void) void {
+    session.Edit(fn(&state sessionState) void capture(change) {
+        change(&state.history)
+    })
+    tell(.History)
+}
+
+fn radioSettings() Option<gio.Settings> {
+    session.With(fn(state sessionState) Option<gio.Settings> {
+        match state.settings {
+            Some(found): .Some(found.Share())
+            None: .None
+        }
+    })
+}
+
+/// Tells whether the songs heard are kept.
+fn RecordsHistory() bool {
+    const settings = radioSettings() else { return true }
+    settings.GetBoolean("record-history")
+}
+
+fn searchEngine() String {
+    const settings = radioSettings() else { return "duckduckgo" }
+    settings.GetString("web-search")
+}
+
+fn currentServers() radio.Servers { session.With(fn(state sessionState) radio.Servers { state.servers.Clone() }) }
+
+fn keepServers(servers radio.Servers) void {
+    session.Edit(fn(&state sessionState) void capture(servers) { state.servers = servers.Clone() })
+}
+
+/// Plays a station and puts it first among the recent ones.
+fn PlayStation(station radio.Station) void {
+    EditLibrary(fn(&library radio.Library) void capture(station) { library.Played(station) })
+    if !sinty.NetworkAvailable() {
+        ConnectStation(station)
+        FailPlayer(tr("Offline."))
+        return
+    }
+    if radio.CountsClicks(station) {
+        const uuid = text.Copy(station.Uuid)
+        const servers = currentServers()
+        discard sinty.RunWithResult<radio.Servers>(
+            fn() radio.Servers capture($servers, $uuid) { radio.CountClick(servers.Clone(), uuid) },
+            fn(known radio.Servers) void { keepServers(known) }
+        )
+    }
+    const url = station.StreamUrl()
+    if !radio.IsPlaylistUrl(url) {
+        PlayStream(station, url)
+        return
+    }
+    ConnectStation(station)
+    const address = text.Copy(url)
+    const wanted = station.Clone()
+    discard sinty.RunWithResult<Result<String, radio.DirectoryError>>(
+        fn() Result<String, radio.DirectoryError> capture($address) { radio.ResolveStream(address) },
+        fn(found Result<String, radio.DirectoryError>) void capture($wanted) {
+            if CurrentKey() != wanted.Key() return
+            match found {
+                Ok(stream): { if phaseIs(.Connecting) { PlayStream(wanted, stream) } }
+                Err(problem): { FailPlayer(radio.ProblemText(problem)) }
+            }
+        }
+    )
+}
+
+/// Goes on with the station chosen, or with the first one there is.
+fn ResumeRadio() void {
+    match CurrentStation() {
+        Some(station): { if !PlayerActive() { PlayStation(station) } }
+        None: {
+            const kept = favorites()
+            const recent = recentStations()
+            if kept.Len() > 0 { PlayStation(col.At(kept, 0)) } else { if recent.Len() > 0 { PlayStation(col.At(recent, 0)) } }
+        }
+    }
+}
+
+/// Goes to another station of the library, or of the recent ones when the library is short.
+fn StepStation(direction i32) void {
+    const kept = favorites()
+    const list = if kept.Len() > 1 { kept } else { recentStations() }
+    const count = list.Len()
+    if count == 0 return
+    const at = radio.StationIndex(list, CurrentKey())
+    const next = if at < 0 { 0 } else { (at + direction + count) % count }
+    PlayStation(col.At(list, next))
+}
+
+/// Plays a station without asking for a window.
+fn PlayInBackground(station radio.Station) void {
+    match sessionHost() {
+        Some(host): {
+            const held = session.With(fn(state sessionState) bool { state.held })
+            if !held && sinty.ApplicationWindows(host.Application.Native).Len() == 0 {
+                session.Edit(fn(&state sessionState) void { state.held = true })
+                host.Hold()
+            }
+        }
+        None: {}
+    }
+    SetPlayerMuted(false)
+    PlayStation(station)
+}
+
+/// Lets the app end when no window is open.
+fn DropBackground() void {
+    const held = session.Edit(fn(&state sessionState) bool {
+        const was = state.held
+        state.held = false
+        was
+    })
+    if !held return
+    const host = sessionHost() else { return }
+    host.Release()
+}
+
+fn followPlayer(change PlayerChange) void {
+    match change {
+        State: {
+            if phaseIs(.Stopped) { CancelSleep() }
+            if phaseIs(.Playing) { followSong() }
+            if !PlayerActive() { DropBackground() }
+            syncMpris()
+        }
+        Metadata: {
+            followSong()
+            syncMpris()
+        }
+        _: {}
+    }
+}
+
+fn followSong() void {
+    const title = NowPlaying()
+    const moved = session.Edit(fn(&state sessionState) bool capture(title) {
+        state.sleep.SongChanged(title, gio.GetMonotonicTime())
+    })
+    if moved { sleepMoved() }
+    if title == "" || !RecordsHistory() return
+    const station = CurrentStation() else { return }
+    if !phaseIs(.Playing) && !phaseIs(.Buffering) return
+    const recorded = session.Edit(fn(&state sessionState) bool capture(title, station) {
+        state.history.Record(title, station.Name, station.Key(), 0)
+    })
+    if recorded { tell(.History) }
+}
+
+fn artAddress(station radio.Station) String {
+    if station.Favicon == "" return ""
+    const file = CachedIcon(station.Favicon)
+    if file == "" return ""
+    gio.FilenameToUri(file)
+}
+
+fn syncMpris() void {
+    const art = match CurrentStation() {
+        Some(station): artAddress(station)
+        None: ""
+    }
+    RefreshMpris(art, favoriteCount() > 1 || recentCount() > 1)
+}
+
+/// Tells whether the sleep timer runs.
+fn SleepActive() bool { session.With(fn(state sessionState) bool { state.sleep.Active() }) }
+
+/// The seconds left, or -1 while they are unknown.
+fn SleepRemaining() i32 {
+    session.With(fn(state sessionState) i32 { state.sleep.Remaining(gio.GetMonotonicTime()) })
+}
+
+fn StartSleep(minutes i32) void {
+    stopTicking()
+    session.Edit(fn(&state sessionState) void capture(minutes) {
+        state.sleep.StartMinutes(minutes, gio.GetMonotonicTime())
+    })
+    sleepStarted()
+}
+
+/// Stops the radio when the song changes.
+fn StartSleepAfterSong(title String) void {
+    if texts.Trim(title) == "" return
+    stopTicking()
+    discard session.Edit(fn(&state sessionState) bool capture(title) { state.sleep.StartEndOfSong(title) })
+    sleepStarted()
+}
+
+fn CancelSleep() void {
+    const changed = session.Edit(fn(&state sessionState) bool { state.sleep.Cancel() })
+    if !changed return
+    stopTicking()
+    SetPlayerFade(1.0)
+    tell(.SleepMode)
+    sleepMoved()
+}
+
+/// Takes over a timer another device was running.
+fn RestoreSleep(state sinty.Variant) void {
+    if state.At(0).Int32() == 0 {
+        CancelSleep()
+        return
+    }
+    stopTicking()
+    const saved = state.Copy()
+    session.Edit(fn(&kept sessionState) void capture(saved) { kept.sleep.RestoreState(saved) })
+    sleepStarted()
+}
+
+fn sleepStarted() void {
+    SetPlayerFade(1.0)
+    const tick = sit.AddTimeout(sit.PriorityDefault(), 250, fn() bool { tickSleep() })
+    session.Edit(fn(&state sessionState) void capture(tick) { state.tick = tick })
+    tell(.SleepMode)
+    sleepMoved()
+}
+
+fn stopTicking() void {
+    const tick = session.Edit(fn(&state sessionState) u32 {
+        const running = state.tick
+        state.tick = 0
+        running
+    })
+    if tick != 0 { discard sit.RemoveSource(tick) }
+}
+
+fn tickSleep() bool {
+    const expired = session.Edit(fn(&state sessionState) bool { state.sleep.Update(gio.GetMonotonicTime()) })
+    SetPlayerFade(session.With(fn(state sessionState) f64 { state.sleep.Level }))
+    if expired {
+        session.Edit(fn(&state sessionState) void { state.tick = 0 })
+        PausePlayer()
+        session.Edit(fn(&state sessionState) void { state.sleep.Settle() })
+        SetPlayerFade(1.0)
+        tell(.SleepMode)
+        sleepMoved()
+        return false
+    }
+    if !SleepActive() {
+        session.Edit(fn(&state sessionState) void { state.tick = 0 })
+        return false
+    }
+    sleepMoved()
+    true
+}
+
+fn sleepMoved() void {
+    syncDockSuffix()
+    tell(.Sleep)
+}
+
+/// What the timer shows, empty while it is off.
+fn SleepLabel() String {
+    if !SleepActive() return ""
+    const left = SleepRemaining()
+    const result = if left >= 0 { radio.FormatRemaining(left) } else { tr("End of song") }
+    result
+}
+
+fn SleepTip() String {
+    const left = SleepRemaining()
+    if left >= 0 { i18n.Fill1(tr("Stops in %s"), radio.FormatRemaining(left)) } else { tr("Stops when the song ends") }
+}
+
+fn syncDockSuffix() void {
+    const label = SleepLabel()
+    const same = session.Edit(fn(&state sessionState) bool capture(label) {
+        const shown = state.dockLabel == label
+        state.dockLabel = text.Copy(label)
+        shown
+    })
+    if same return
+    const host = sessionHost() else { return }
+    const bus = host.Application.Bus() else { return }
+    if label == "" {
+        bus.Call("dev.sinty.Dock", "/dev/sinty/Dock", "dev.sinty.Dock", "ClearSuffix",
+            sinty.VariantTuple1(sinty.VariantText("dev.sinty.radio")), 2000, ignoreReply)
+        return
+    }
+    var facts = sinty.NewVariantBuilder("a{sv}")
+    facts.AddEntry("id", sinty.VariantText("sleep"))
+    facts.AddEntry("label", sinty.VariantText(label))
+    facts.AddEntry("tooltip", sinty.VariantText(SleepTip()))
+    var widgets = sinty.NewVariantBuilder("a(sa{sv})")
+    widgets.Add(sinty.VariantTuple2(sinty.VariantText("label"), facts.End()))
+    bus.Call("dev.sinty.Dock", "/dev/sinty/Dock", "dev.sinty.Dock", "SetSuffix",
+        sinty.VariantTuple2(sinty.VariantText("dev.sinty.radio"), sinty.VariantBoxed(widgets.End())), 2000, ignoreReply)
+}
+
+fn ignoreReply(reply Option<sinty.Variant>, failure String) void {
+    discard reply
+    discard failure
+}
+
+fn publishDockMenu() void {
+    const kept = favorites()
+    const recent = recentStations()
+    session.Edit(fn(&state sessionState) void capture(kept, recent) {
+        const held = replace state.menu with .None else { return }
+        var menu = held
+        fillDockMenu(&menu, kept, recent)
+        state.menu = .Some($menu)
+    })
+}
+
+fn fillDockMenu(&menu sinty.DockMenu, kept col.Vec<radio.Station>, recent col.Vec<radio.Station>) void {
+    menu.Clear()
+    var shown = 0
+    while shown < kept.Len() && shown < 8 {
+        const station = col.At(kept, shown)
+        menu.AddItem("fav:" + station.Key(), station.Name, "starred-symbolic")
+        shown += 1
+    }
+    if recent.Len() > 0 {
+        const last = col.At(recent, 0)
+        if shown > 0 { menu.AddSeparator() }
+        menu.AddItem("last:" + last.Key(), i18n.Fill1(tr("Last Played: %s"), last.Name), "document-open-recent-symbolic")
+        shown += 1
+    }
+    if shown == 0 { menu.Unpublish() } else { menu.Publish() }
+}
+
+/// Plays the station of an entry of the dock menu.
+fn RunDockEntry(id String) void {
+    const halves = texts.Cut(id, ":")
+    if !halves.Found return
+    const station = FindStation(halves.After) else { return }
+    PlayInBackground(station)
+}
+
+fn SaveSleep() sinty.Variant { session.With(fn(state sessionState) sinty.Variant { state.sleep.SaveState() }) }

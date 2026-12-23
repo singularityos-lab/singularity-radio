@@ -1,0 +1,161 @@
+package radiowidget
+
+import radio
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+fn words(message String) String { gio.Dgettext("singularity-radio", message) }
+
+fn sizes() col.Vec<sinty.WidgetSize> {
+    var list = col.NewVec<sinty.WidgetSize>()
+    list.Push(sinty.NewWidgetSize(2, 1))
+    list.Push(sinty.NewWidgetSize(2, 2))
+    list.Push(sinty.NewWidgetSize(4, 2))
+    list
+}
+
+/// Offers the favorite stations to the overview.
+fn NewFavoritesProvider() sinty.OverviewWidgetProvider {
+    sinty.NewOverviewWidgetProvider("radio.favorites", "dev.sinty.radio", words("Favorite Stations"), "dev.sinty.radio", sizes(),
+        fn(instance String, size sinty.WidgetSize, $config Option<sinty.Variant>) sit.WidgetRef {
+            discard instance
+            discard config
+            newFavorites(size)
+        },
+        fn(instance String) void { discard instance },
+        fn(instance String) bool {
+            discard instance
+            false
+        })
+}
+
+struct favoritesCard {
+    grid sit.Grid
+    empty sit.Label
+    columns i32
+    rows i32
+    logo i32
+    compact bool
+}
+
+fn larger(first i32, second i32) i32 { if first > second { first } else { second } }
+
+fn newFavorites(size sinty.WidgetSize) sit.WidgetRef {
+    const root = sit.NewBox(.Vertical, 8)
+    root.AddCssClass("overview-widget-card")
+    root.SetHexpand(true)
+    root.SetVexpand(true)
+    const header = sit.NewLabel(words("Favorite Stations"))
+    header.AddCssClass("heading")
+    header.SetHalign(.Start)
+    header.SetMarginStart(14)
+    header.SetMarginTop(10)
+    root.Append(header)
+    const grid = sit.NewGrid()
+    grid.SetColumnHomogeneous(true)
+    grid.SetRowHomogeneous(true)
+    grid.SetColumnSpacing(6)
+    grid.SetRowSpacing(6)
+    grid.SetMarginStart(10)
+    grid.SetMarginEnd(10)
+    grid.SetMarginBottom(10)
+    grid.SetHexpand(true)
+    grid.SetVexpand(true)
+    root.Append(grid)
+    const empty = sit.NewLabel(words("Mark stations as favorites in Radio to play them from here."))
+    empty.AddCssClass("dim-label")
+    empty.SetWrap(true)
+    empty.SetJustify(.Center)
+    empty.SetVexpand(true)
+    empty.SetMarginStart(14)
+    empty.SetMarginEnd(14)
+    root.Append(empty)
+    const card = favoritesCard {
+        grid = grid empty = empty columns = larger(size.W + size.W / 2, 2) rows = larger(size.H, 1)
+        logo = if size.H < 2 { 40 } else { 52 } compact = size.H < 2
+    }
+    const watch = sinty.WatchPath(radio.DataFile("library.json"), false, fn(path String, other String, event sinty.FileEvent) void capture(card) {
+        discard path
+        discard other
+        match event {
+            ChangesDone: { refresh(card) }
+            Created: { refresh(card) }
+            Deleted: { refresh(card) }
+            _: {}
+        }
+    })
+    refresh(card)
+    match watch {
+        Some(running): { discard root.OnDestroy(fn() void capture(running) { running.Stop() }) }
+        None: {}
+    }
+    root.AsWidget()
+}
+
+fn refresh(card favoritesCard) void {
+    if !card.grid.IsAlive() return
+    while true {
+        const child = card.grid.GetFirstChild() else { break }
+        card.grid.Remove(child)
+    }
+    const favorites = radio.OpenLibrary(radio.DataFile("library.json")).Favorites
+    card.empty.SetVisible(favorites.Len() == 0)
+    card.grid.SetVisible(favorites.Len() > 0)
+    var at = 0
+    while at < favorites.Len() && at < card.columns * card.rows {
+        card.grid.Attach(stationTile(card, col.At(favorites, at)), at % card.columns, at / card.columns, 1, 1)
+        at += 1
+    }
+}
+
+fn stationTile(card favoritesCard, station radio.Station) sit.Button {
+    const button = sit.NewButton()
+    button.AddCssClass("flat")
+    button.AddCssClass("overview-widget-tile")
+    button.SetTooltipText(texts.Replace(words("Play %s"), "%s", station.Name))
+    const box = sit.NewBox(.Vertical, 4)
+    box.SetValign(.Center)
+    box.Append(stationLogo(station, card.logo))
+    if !card.compact {
+        const name = sit.NewLabel(station.Name)
+        name.SetEllipsize(.End)
+        name.SetMaxWidthChars(10)
+        name.AddCssClass("caption")
+        box.Append(name)
+    }
+    button.SetChild(box)
+    const key = station.Key()
+    discard button.OnClicked(fn() void capture($key) { play(key) })
+    button
+}
+
+fn stationLogo(station radio.Station, size i32) sit.Image {
+    const image = sit.NewImageFromIconName("dev.sinty.radio")
+    image.SetPixelSize(size)
+    const icon = texts.Trim(station.Favicon)
+    if icon == "" return image
+    const folder = gio.BuildFilename(gio.XdgUserCacheDir(), "singularity-radio/favicons")
+    const file = gio.BuildFilename(folder, gio.ComputeChecksumForString(.Sha256, icon))
+    if !gio.FileTest(file, gio.FileTestExists()) return image
+    match sinty.LoadScaledTexture(file, size, size, true) {
+        Ok(texture): { image.SetFromPaintable(texture) }
+        Err(problem): { discard problem }
+    }
+    image
+}
+
+fn play(key String) void {
+    const bus = sinty.SessionBus() else { return }
+    var values = sinty.NewVariantBuilder("av")
+    values.Add(sinty.VariantBoxed(sinty.VariantText(key)))
+    const parameters = sinty.VariantTuple3(sinty.VariantText("play-favorite"), values.End(), sinty.NewVariantBuilder("a{sv}").End())
+    bus.Call("dev.sinty.radio", "/dev/sinty/radio", "org.freedesktop.Application", "ActivateAction", parameters, 10000,
+        fn(reply Option<sinty.Variant>, problem String) void {
+            discard reply
+            if problem != "" { gio.Warning("singularity-radio", "radio widget: " + problem) }
+        })
+}

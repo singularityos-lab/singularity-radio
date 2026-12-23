@@ -1,0 +1,6 @@
+package radio
+
+import sinty.i18n as i18n
+
+/// Translates a message of the app.
+fn tr(message String) String { i18n.TrIn("singularity-radio", message) }

@@ -1,0 +1,302 @@
+package radio
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit.gio as gio
+import std.bytes
+import std.concurrent
+import std.format
+import std.json as tree
+import std.text
+import texts
+
+extern c fn nativeHostNames(host *const u8) *u8 as singularity_radio_host_names
+extern c fn nativeFree(value *u8) void as singularity_radio_free
+
+/// Why the station directory gave no answer.
+enum DirectoryError {
+    Offline(String)
+    Unavailable(String)
+    BadAnswer(String)
+    Cancelled
+}
+
+/// The words of a directory error.
+fn ProblemText(problem DirectoryError) String {
+    match problem {
+        Offline(message): text.Copy(message)
+        Unavailable(message): text.Copy(message)
+        BadAnswer(message): text.Copy(message)
+        Cancelled: "Operation was cancelled"
+    }
+}
+
+/// Tells an answer that was no longer wanted from a failure.
+fn WasCancelled(problem DirectoryError) bool {
+    match problem {
+        Cancelled: true
+        _: false
+    }
+}
+
+/// Tells whether the computer had no network.
+fn WasOffline(problem DirectoryError) bool {
+    match problem {
+        Offline(_): true
+        _: false
+    }
+}
+
+/// A search in the station directory.
+struct Query implements col.Cloner<Query> {
+    Name String
+    Tag String
+    Country String
+    CountryCode String
+    Language String
+    Order String
+    Reverse bool
+    Limit i32
+    Offset i32
+
+    fn Clone(self) Query {
+        Query {
+            Name = text.Copy(self.Name)
+            Tag = text.Copy(self.Tag)
+            Country = text.Copy(self.Country)
+            CountryCode = text.Copy(self.CountryCode)
+            Language = text.Copy(self.Language)
+            Order = text.Copy(self.Order)
+            Reverse = self.Reverse
+            Limit = self.Limit
+            Offset = self.Offset
+        }
+    }
+
+    fn IsEmpty(self) bool {
+        texts.Trim(self.Name) == "" && texts.Trim(self.Tag) == "" && texts.Trim(self.Country) == "" &&
+            texts.Trim(self.CountryCode) == "" && texts.Trim(self.Language) == ""
+    }
+
+    fn ToPath(self) String {
+        var parts = texts.NewList()
+        appendTerm(&parts, "name", texts.Trim(self.Name))
+        appendTerm(&parts, "tag", texts.Lower(texts.Trim(self.Tag)))
+        appendTerm(&parts, "country", texts.Trim(self.Country))
+        appendTerm(&parts, "countrycode", gio.AsciiStrup(texts.Trim(self.CountryCode)))
+        appendTerm(&parts, "language", texts.Lower(texts.Trim(self.Language)))
+        parts.Append("order=" + escaped(self.Order))
+        parts.Append("reverse=" + (if self.Reverse { "true" } else { "false" }))
+        parts.Append("hidebroken=true")
+        parts.Append("offset=" + format.I32(if self.Offset > 0 { self.Offset } else { 0 }))
+        parts.Append("limit=" + format.I32(clamped(self.Limit, 1, 500)))
+        "/json/stations/search?" + texts.Join(parts, "&")
+    }
+}
+
+fn escaped(value String) String { gio.UriEscapeString(value, "", false) }
+
+fn appendTerm(&parts texts.List, name String, value String) void {
+    if value != "" { parts.Append(name + "=" + escaped(value)) }
+}
+
+fn NewQuery() Query {
+    Query {
+        Name = "" Tag = "" Country = "" CountryCode = "" Language = "" Order = "clickcount"
+        Reverse = true Limit = 60 Offset = 0
+    }
+}
+
+/// How the app names itself to servers.
+fn UserAgent() String { "SingularityRadio/0.1 (+https://github.com/singularityos-lab)" }
+
+fn poolHost() String { "all.api.radio-browser.info" }
+
+fn fallbackServers() texts.List {
+    wordList(
+        "de1.api.radio-browser.info|nl1.api.radio-browser.info|at1.api.radio-browser.info|de2.api.radio-browser.info|fi1.api.radio-browser.info"
+    )
+}
+
+/// The directory servers in the order they are tried. Copies travel to workers and come back.
+struct Servers implements col.Cloner<Servers> {
+    Names texts.List
+    Current i32
+
+    fn Clone(self) Servers { Servers { Names = copied(self.Names) Current = self.Current } }
+
+    fn host(self) String { self.Names.At(self.Current % self.Names.Len()) }
+}
+
+fn NewServers() Servers { Servers { Names = texts.NewList() Current = 0 } }
+
+fn hostNames(host String) texts.List {
+    const address = texts.NewCText(host)
+    // SAFETY: address outlives the call; the returned text is terminated, copied and then freed once.
+    unsafe {
+        const answer = nativeHostNames(address.Pointer())
+        if isNull(answer) return texts.NewList()
+        const joined = texts.TextFromPointer(pointerCast<*const u8>(answer))
+        nativeFree(answer)
+        return texts.Split(joined, 10)
+    }
+}
+
+fn resolvedServers() texts.List {
+    var names = texts.NewList()
+    const found = hostNames(poolHost())
+    var at = 0
+    while at < found.Len() {
+        var host = texts.Lower(texts.Trim(found.At(at)))
+        at += 1
+        if text.EndsWith(host, ".") { host = withoutLast(host) }
+        if !text.EndsWith(host, ".api.radio-browser.info") || names.Contains(host) continue
+        names.Append($host)
+    }
+    names
+}
+
+fn listedServers() texts.List {
+    const answer = get("https://" + poolHost() + "/json/servers", 16777216) else { return texts.NewList() }
+    if answer.Status != 200 return texts.NewList()
+    const root = parseText(answer.Body) else { return texts.NewList() }
+    ParseServers($root)
+}
+
+fn shuffled(names texts.List) texts.List {
+    var list = copied(names)
+    var at = list.Len() - 1
+    while at > 0 {
+        const other = gio.RandomIntRange(0, at + 1)
+        const first = list.At(at)
+        const second = list.At(other)
+        list.Set(at, $second)
+        list.Set(other, $first)
+        at -= 1
+    }
+    list
+}
+
+/// Finds the directory servers unless they are known. Blocks.
+fn FindServers(&servers Servers) void {
+    if servers.Names.Len() > 0 return
+    var found = resolvedServers()
+    if found.Len() == 0 { found = listedServers() }
+    if found.Len() == 0 { found = fallbackServers() }
+    servers.Names = shuffled(found)
+    servers.Current = 0
+}
+
+struct reply {
+    Status i32
+    Body String
+}
+
+fn get(url String, limit u64) Result<reply, String> {
+    const created = sinty.NewHttpRequest("GET", url, bytes.FromText(""), 15, limit) else problem { return .Err(problem) }
+    var request = created
+    request.SetHeader("User-Agent", UserAgent()) else { return .Err("The request is not valid") }
+    const response = sinty.HttpExchange($request) else problem { return .Err(problem) }
+    .Ok(reply { Status = response.Status Body = texts.MadeValid(response.Body) })
+}
+
+fn offline() DirectoryError { .Offline(tr("Offline.")) }
+
+fn getJson(&servers Servers, path String, stop concurrent.Cancellation) Result<tree.Value, DirectoryError> {
+    if !sinty.NetworkAvailable() return .Err(offline())
+    FindServers(&servers)
+    var last = DirectoryError.Unavailable(unreachable(""))
+    const attempts = if servers.Names.Len() < 3 { servers.Names.Len() } else { 3 }
+    var attempt = 0
+    while attempt < attempts {
+        attempt += 1
+        if stop.IsRequested() return .Err(.Cancelled)
+        match attemptJson(servers.host(), path) {
+            Ok(root): {
+                if stop.IsRequested() return .Err(.Cancelled)
+                return .Ok(root)
+            }
+            Err(problem): { last = problem }
+        }
+        servers.Current += 1
+    }
+    .Err(last)
+}
+
+fn unreachable(reason String) String { i18n.Fill1(tr("Station directory unreachable. %s"), reason) }
+
+fn attemptJson(host String, path String) Result<tree.Value, DirectoryError> {
+    const answer = get("https://" + host + path, 67108864) else problem { return .Err(.Unavailable(unreachable(problem))) }
+    if answer.Status != 200 {
+        return .Err(.Unavailable(i18n.Fill1(tr("Station directory error (HTTP %u)."), format.I32(answer.Status))))
+    }
+    if texts.Trim(answer.Body) == "" return .Err(.BadAnswer(tr("The station directory returned nothing.")))
+    const root = parseText(answer.Body) else problem { return .Err(.Unavailable(unreachable(problem))) }
+    .Ok(root)
+}
+
+/// What a request gave, with the servers as the request left them.
+struct Found<T> {
+    Servers Servers
+    Value Result<T, DirectoryError>
+}
+
+/// Searches the directory. Blocks: call it from a worker, like the functions below.
+fn SearchStations($servers Servers, query Query, stop concurrent.Cancellation) Found<col.Vec<Station>> {
+    stationsAt($servers, query.ToPath(), stop)
+}
+
+fn stationsAt($servers Servers, path String, stop concurrent.Cancellation) Found<col.Vec<Station>> {
+    var known = servers
+    const outcome = getJson(&known, path, stop)
+    const value Result<col.Vec<Station>, DirectoryError> = match outcome {
+        Ok(root): .Ok(ParseStations($root))
+        Err(problem): .Err(problem)
+    }
+    Found<col.Vec<Station>> { Servers = known Value = value }
+}
+
+/// Lists the stations of a ranking such as topclick, topvote or lastchange.
+fn TopStations($servers Servers, kind String, limit i32, stop concurrent.Cancellation) Found<col.Vec<Station>> {
+    stationsAt($servers, "/json/stations/" + kind + "/" + format.I32(limit) + "?hidebroken=true", stop)
+}
+
+/// Lists the countries, languages or tags with their number of stations.
+fn DirectoryFacets($servers Servers, kind String, stop concurrent.Cancellation) Found<col.Vec<Facet>> {
+    var known = servers
+    var path = "/json/" + kind + "?order=stationcount&reverse=true&hidebroken=true"
+    if kind == "tags" { path += "&limit=120" }
+    const minimum = if kind == "tags" { 20 } else { 1 }
+    const outcome = getJson(&known, path, stop)
+    const value Result<col.Vec<Facet>, DirectoryError> = match outcome {
+        Ok(root): .Ok(ParseFacets($root, minimum))
+        Err(problem): .Err(problem)
+    }
+    Found<col.Vec<Facet>> { Servers = known Value = value }
+}
+
+/// Tells whether playing a station is counted by the directory.
+fn CountsClicks(station Station) bool { station.Uuid != "" && !station.Custom }
+
+/// Tells the directory that a station was played.
+fn CountClick($servers Servers, uuid String) Servers {
+    var known = servers
+    if !sinty.NetworkAvailable() return known
+    FindServers(&known)
+    discard get("https://" + known.host() + "/json/url/" + escaped(uuid), 65536)
+    known
+}
+
+/// Gives the stream behind an address, reading the playlist it may name.
+fn ResolveStream(url String) Result<String, DirectoryError> {
+    if !IsPlaylistUrl(url) return .Ok(text.Copy(url))
+    const answer = get(url, 1048576) else problem { return .Err(.Unavailable(problem)) }
+    if answer.Status != 200 {
+        return .Err(.Unavailable(i18n.Fill1(tr("Can't load the playlist (HTTP %u)."), format.I32(answer.Status))))
+    }
+    var body = text.Copy(answer.Body)
+    if text.ByteLen(body) > 262144 { body = texts.MadeValid(bytes.FromText(texts.Slice(body, 0, 262144))) }
+    const found = ParsePlaylist(body) else { return .Err(.BadAnswer(tr("The playlist has no stream."))) }
+    .Ok(found)
+}

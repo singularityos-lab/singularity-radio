@@ -1,0 +1,377 @@
+package main
+
+import radio
+import reals
+import sinty
+import sinty.collections as col
+import sinty.json as json
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.json as tree
+import std.text
+import texts
+
+/// Why a request of the agent was turned down.
+struct refusal {
+    failure sinty.IntentFailure
+    message String
+}
+
+/// The stations the agent has been told about.
+@threadlocal
+var seen col.Map<radio.Station> = col.NewMap<radio.Station>()
+
+fn refuse(failure sinty.IntentFailure, message String) refusal { refusal { failure = failure message = text.Copy(message) } }
+
+fn answerWith(call sinty.AgentCall, result Result<String, refusal>) void {
+    match result {
+        Ok(data): { sinty.ReplyIntent(call, data) }
+        Err(problem): { sinty.FailIntent(call, problem.failure, problem.message) }
+    }
+}
+
+fn argumentsOf(call sinty.AgentCall) json.Members {
+    const parsed = tree.Parse(call.Arguments) else { return json.NewMembers() }
+    match parsed {
+        Object(found): json.MembersOf($found)
+        _: json.NewMembers()
+    }
+}
+
+fn textArgument(call sinty.AgentCall, key String) String {
+    var fields = argumentsOf(call)
+    const value = fields.Take(key) else { return "" }
+    const found = json.TextOf(value) else { return "" }
+    texts.Trim(found)
+}
+
+fn hasArgument(call sinty.AgentCall, key String) bool { argumentsOf(call).Has(key) }
+
+/// A whole number argument kept within two limits, or the fallback when it is left out.
+fn wholeArgument(call sinty.AgentCall, key String, low f64, high f64, fallback i32) i32 {
+    var fields = argumentsOf(call)
+    const value = fields.Take(key) else { return fallback }
+    sinty.TruncateToInt(reals.Clamped(json.DoubleOf(value), low, high))
+}
+
+fn stateName(state PlayState) String {
+    match state {
+        Connecting: "connecting"
+        Buffering: "buffering"
+        Playing: "playing"
+        Paused: "paused"
+        Failed: "failed"
+        Stopped: "stopped"
+    }
+}
+
+fn addText(&writer json.Writer, name String, value String) void {
+    writer.SetMemberName(name)
+    writer.AddStringValue(value)
+}
+
+fn addWhole(&writer json.Writer, name String, value i32) void {
+    writer.SetMemberName(name)
+    writer.AddIntValue(i64.From(value))
+}
+
+fn addFlag(&writer json.Writer, name String, value bool) void {
+    writer.SetMemberName(name)
+    writer.AddBooleanValue(value)
+}
+
+fn addStation(&writer json.Writer, station radio.Station) void {
+    seen.Edit(fn(&all col.Map<radio.Station>) void capture(station) { all.Set(station.Key(), station.Clone()) })
+    writer.BeginObject()
+    addText(&writer, "id", station.Key())
+    addText(&writer, "name", texts.Trim(station.Name))
+    const place = station.Location()
+    if place != "" { addText(&writer, "place", place) }
+    const tags = station.TagList(5)
+    if tags.Len() > 0 {
+        writer.SetMemberName("tags")
+        writer.BeginArray()
+        var at = 0
+        while at < tags.Len() {
+            writer.AddStringValue(tags.At(at))
+            at += 1
+        }
+        writer.EndArray()
+    }
+    const quality = station.FormatQuality()
+    if quality != "" { addText(&writer, "quality", quality) }
+    if isFavorite(station) { addFlag(&writer, "favorite", true) }
+    writer.EndObject()
+}
+
+fn addStations(&writer json.Writer, stations col.Vec<radio.Station>, limit i32) void {
+    writer.BeginArray()
+    var at = 0
+    while at < stations.Len() && at < limit {
+        addStation(&writer, col.At(stations, at))
+        at += 1
+    }
+    writer.EndArray()
+}
+
+fn seenStations() col.Vec<radio.Station> {
+    seen.With(fn(all col.Map<radio.Station>) col.Vec<radio.Station> {
+        var stations = col.NewVec<radio.Station>()
+        all.Each(fn(key String, station radio.Station) void capture(&stations) {
+            discard key
+            stations.Push(station.Clone())
+        })
+        stations
+    })
+}
+
+fn findWanted(wanted String) Result<radio.Station, refusal> {
+    if wanted == "" return .Err(refuse(.InvalidArgument, "give the station id or name from radio_search or radio_favorites"))
+    match FindStation(wanted) {
+        Some(found): { return .Ok(found) }
+        None: {}
+    }
+    match seen.With(fn(all col.Map<radio.Station>) Option<radio.Station> capture(wanted) { col.Get(all, wanted) }) {
+        Some(found): { return .Ok(found) }
+        None: {}
+    }
+    const folded = gio.Utf8Casefold(wanted)
+    var pool = favorites()
+    addAll(&pool, recentStations())
+    addAll(&pool, seenStations())
+    var at = 0
+    while at < pool.Len() {
+        const station = col.At(pool, at)
+        at += 1
+        if gio.Utf8Casefold(texts.Trim(station.Name)) == folded return .Ok(station)
+    }
+    at = 0
+    while at < pool.Len() {
+        const station = col.At(pool, at)
+        at += 1
+        if text.Contains(gio.Utf8Casefold(station.Name), folded) return .Ok(station)
+    }
+    .Err(refuse(.NotFound, "no station " + wanted + " among favorites, recent or searched; use radio_search first"))
+}
+
+fn addAll(&pool col.Vec<radio.Station>, stations col.Vec<radio.Station>) void {
+    var at = 0
+    while at < stations.Len() {
+        pool.Push(col.At(stations, at))
+        at += 1
+    }
+}
+
+fn addNow(&writer json.Writer) void {
+    addText(&writer, "state", stateName(PlayerPhase()))
+    match CurrentStation() {
+        Some(station): { addText(&writer, "station", texts.Trim(station.Name)) }
+        None: {}
+    }
+    const playing = NowPlaying()
+    if playing != "" { addText(&writer, "now_playing", playing) }
+    const failure = PlayerFailure()
+    if phaseIs(.Failed) && failure != "" { addText(&writer, "error", failure) }
+    addWhole(&writer, "volume_percent", percentOf(PlayerVolume()))
+    if PlayerMuted() { addFlag(&writer, "muted", true) }
+    if SleepActive() { addWhole(&writer, "sleep_in_seconds", SleepRemaining()) }
+}
+
+fn percentOf(volume f64) i32 { sinty.RoundToInt(volume * 100.0) }
+
+fn answerNow(call sinty.AgentCall, undo String, verified bool) void {
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    addNow(&writer)
+    if !verified { addFlag(&writer, "verified", false) }
+    if undo != "" { addText(&writer, "undo", undo) }
+    writer.EndObject()
+    sinty.ReplyIntent(call, writer.Text())
+}
+
+fn searchFor(host sinty.AppHost, call sinty.AgentCall) void {
+    if !sinty.NetworkAvailable() {
+        sinty.FailIntent(call, .Failed, "the computer is offline")
+        return
+    }
+    var query = radio.NewQuery()
+    query.Name = textArgument(call, "name")
+    query.Tag = textArgument(call, "genre")
+    query.Country = textArgument(call, "country")
+    query.Language = textArgument(call, "language")
+    query.Limit = wholeArgument(call, "limit", 1.0, 50.0, 10)
+    if query.IsEmpty() {
+        sinty.FailIntent(call, .InvalidArgument, "give a name, genre, country or language")
+        return
+    }
+    host.Hold()
+    const servers = currentServers()
+    const asked = query
+    const kept = sinty.KeepAgentCall(call)
+    const source = concurrent.NewCancellationSource()
+    discard sinty.RunCancellable<radio.Found<col.Vec<radio.Station>>>(
+        source.Token(),
+        fn(token concurrent.Cancellation) radio.Found<col.Vec<radio.Station>> capture($servers, $asked) {
+            radio.SearchStations(servers.Clone(), asked, token)
+        },
+        fn(found radio.Found<col.Vec<radio.Station>>) void capture(host, $kept) {
+            keepServers(found.Servers)
+            answerStations(kept, found.Value)
+            host.Release()
+        }
+    )
+}
+
+fn answerStations(call sinty.AgentCall, found Result<col.Vec<radio.Station>, radio.DirectoryError>) void {
+    match found {
+        Ok(stations): {
+            var writer = json.NewWriter(false)
+            addStations(&writer, stations, stations.Len())
+            sinty.ReplyIntent(call, writer.Text())
+        }
+        Err(problem): { sinty.FailIntent(call, .Failed, radio.ProblemText(problem)) }
+    }
+}
+
+fn stationToPlay(call sinty.AgentCall) Result<radio.Station, refusal> {
+    const wanted = textArgument(call, "station")
+    if wanted != "" return findWanted(wanted)
+    const recent = recentStations()
+    if recent.Len() > 0 return .Ok(col.At(recent, 0))
+    const kept = favorites()
+    if kept.Len() > 0 return .Ok(col.At(kept, 0))
+    .Err(refuse(.NotFound, "nothing played before; name a station"))
+}
+
+fn play(host sinty.AppHost, call sinty.AgentCall) void {
+    const station = stationToPlay(call) else problem {
+        sinty.FailIntent(call, problem.failure, problem.message)
+        return
+    }
+    host.Hold()
+    PlayInBackground(station)
+    const kept = sinty.KeepAgentCall(call)
+    var turns = 0
+    if settled() {
+        answerPlay(host, kept)
+        return
+    }
+    discard sit.AddTimeout(sit.PriorityDefault(), 250, fn() bool capture(host, $kept, var turns) {
+        turns += 1
+        if turns < 60 && !settled() return true
+        answerPlay(host, kept)
+        false
+    })
+}
+
+fn settled() bool { phaseIs(.Playing) || phaseIs(.Failed) }
+
+fn answerPlay(host sinty.AppHost, call sinty.AgentCall) void {
+    answerNow(call, "radio_control with action stop", phaseIs(.Playing))
+    host.Release()
+}
+
+fn runControl(command String) bool {
+    if command == "" return true
+    if command == "pause" {
+        PausePlayer()
+        return true
+    }
+    if command == "resume" {
+        ResumeRadio()
+        return true
+    }
+    if command == "stop" {
+        StopPlayer()
+        return true
+    }
+    if command == "next" || command == "previous" {
+        StepStation(if command == "next" { 1 } else { -1 })
+        return true
+    }
+    if command == "mute" || command == "unmute" {
+        SetPlayerMuted(command == "mute")
+        return true
+    }
+    false
+}
+
+fn control(call sinty.AgentCall) void {
+    const command = textArgument(call, "action")
+    const before = percentOf(PlayerVolume())
+    const sets = hasArgument(call, "volume")
+    if sets { SetPlayerVolume(f64.From(wholeArgument(call, "volume", 0.0, 100.0, 0)) / 100.0) }
+    if !runControl(command) {
+        sinty.FailIntent(call, .InvalidArgument, "unknown action " + command)
+        return
+    }
+    if command == "" && !sets {
+        sinty.FailIntent(call, .InvalidArgument, "give an action or a volume")
+        return
+    }
+    answerNow(call, if sets { "radio_control with volume " + wholeText(before) } else { "" }, true)
+}
+
+fn keepFavorite(call sinty.AgentCall) Result<String, refusal> {
+    const station = findWanted(textArgument(call, "station")) else problem { return .Err(problem) }
+    const wanted = argumentsOf(call).BoolOr("favorite", true)
+    if wanted { addFavorite(station) } else {
+        EditLibrary(fn(&library radio.Library) void capture(station) { library.RemoveFavorite(station) })
+    }
+    const stored = radio.OpenLibrary(radio.DataFile("library.json")).IsFavorite(station)
+    if stored != wanted return .Err(refuse(.Failed, "the favorites were not saved"))
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    addText(&writer, "station", texts.Trim(station.Name))
+    addFlag(&writer, "favorite", wanted)
+    addText(&writer, "undo", if wanted { "radio_favorite with favorite false" } else { "radio_favorite with favorite true" })
+    writer.EndObject()
+    .Ok(writer.Text())
+}
+
+fn sleepFor(call sinty.AgentCall) void {
+    const minutes = wholeArgument(call, "minutes", 0.0, 600.0, 0)
+    if minutes == 0 { CancelSleep() } else { StartSleep(minutes) }
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    addFlag(&writer, "sleep_timer", SleepActive())
+    if SleepActive() { addWhole(&writer, "stops_in_seconds", SleepRemaining()) }
+    addText(&writer, "undo", if minutes == 0 { "radio_sleep with the earlier minutes" } else { "radio_sleep with minutes 0" })
+    writer.EndObject()
+    sinty.ReplyIntent(call, writer.Text())
+}
+
+fn emptySchema() String { "{\"type\":\"object\",\"properties\":{}}" }
+
+/// Offers the radio to the agent of the desktop.
+fn InstallIntents(host sinty.AppHost) void {
+    host.AddIntent("radio_search", "Find internet radio stations by name, genre, country or language, most listened first.",
+        "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"genre\":{\"type\":\"string\"},\"country\":{\"type\":\"string\"},\"language\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}}}",
+        .Read, fn(call sinty.AgentCall) void capture(host) { searchFor(host, call) })
+    host.AddIntent("radio_favorites", "The favorite stations and the ones played recently.", emptySchema(), .Read,
+        fn(call sinty.AgentCall) void {
+            var writer = json.NewWriter(false)
+            writer.BeginObject()
+            writer.SetMemberName("favorites")
+            addStations(&writer, favorites(), favoriteCount())
+            writer.SetMemberName("recent")
+            addStations(&writer, recentStations(), 10)
+            writer.EndObject()
+            sinty.ReplyIntent(call, writer.Text())
+        })
+    host.AddIntent("radio_now_playing", "What Radio is playing now, the song title when the station sends it, and the volume.",
+        emptySchema(), .Read, fn(call sinty.AgentCall) void { answerNow(call, "", true) })
+    host.AddIntent("radio_play", "Play a station by id or name (the last one when left out). It keeps playing without a window.",
+        "{\"type\":\"object\",\"properties\":{\"station\":{\"type\":\"string\"}}}",
+        .Undoable, fn(call sinty.AgentCall) void capture(host) { play(host, call) })
+    host.AddIntent("radio_control", "Pause, resume, stop, go to the next or previous favorite, or set the volume (0 to 100).",
+        "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"pause\",\"resume\",\"stop\",\"next\",\"previous\",\"mute\",\"unmute\"]},\"volume\":{\"type\":\"integer\"}}}",
+        .Undoable, fn(call sinty.AgentCall) void { control(call) })
+    host.AddIntent("radio_favorite", "Add a station to the favorites, or remove it with favorite false.",
+        "{\"type\":\"object\",\"properties\":{\"station\":{\"type\":\"string\"},\"favorite\":{\"type\":\"boolean\"}},\"required\":[\"station\"]}",
+        .Undoable, fn(call sinty.AgentCall) void { answerWith(call, keepFavorite(call)) })
+    host.AddIntent("radio_sleep", "Stop the radio after some minutes, fading out; 0 cancels the sleep timer.",
+        "{\"type\":\"object\",\"properties\":{\"minutes\":{\"type\":\"integer\"}},\"required\":[\"minutes\"]}",
+        .Undoable, fn(call sinty.AgentCall) void { sleepFor(call) })
+}
