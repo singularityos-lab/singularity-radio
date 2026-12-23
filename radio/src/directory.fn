@@ -291,6 +291,8 @@ fn CountClick($servers Servers, uuid String) Servers {
 /// Gives the stream behind an address, reading the playlist it may name.
 fn ResolveStream(url String) Result<String, DirectoryError> {
     if !IsPlaylistUrl(url) return .Ok(text.Copy(url))
+    const parts = gio.ParseUri(url) else { return .Err(.BadAnswer(tr("This is not a valid address."))) }
+    if parts.Host.IsNone() return .Err(.BadAnswer(tr("This is not a valid address.")))
     const answer = get(url, 1048576) else problem { return .Err(.Unavailable(problem)) }
     if answer.Status != 200 {
         return .Err(.Unavailable(i18n.Fill1(tr("Can't load the playlist (HTTP %u)."), format.I32(answer.Status))))
