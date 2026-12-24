@@ -102,12 +102,12 @@ fn refresh(card favoritesCard) void {
         const child = card.grid.GetFirstChild() else { break }
         card.grid.Remove(child)
     }
-    const favorites = radio.OpenLibrary(radio.DataFile("library.json")).Favorites
-    card.empty.SetVisible(favorites.Len() == 0)
-    card.grid.SetVisible(favorites.Len() > 0)
+    const library = radio.OpenLibrary(radio.DataFile("library.json"))
+    card.empty.SetVisible(library.Favorites.Len() == 0)
+    card.grid.SetVisible(library.Favorites.Len() > 0)
     var at = 0
-    while at < favorites.Len() && at < card.columns * card.rows {
-        card.grid.Attach(stationTile(card, col.At(favorites, at)), at % card.columns, at / card.columns, 1, 1)
+    while at < library.Favorites.Len() && at < card.columns * card.rows {
+        card.grid.Attach(stationTile(card, col.At(library.Favorites, at)), at % card.columns, at / card.columns, 1, 1)
         at += 1
     }
 }
@@ -152,7 +152,8 @@ fn play(key String) void {
     const bus = sinty.SessionBus() else { return }
     var values = sinty.NewVariantBuilder("av")
     values.Add(sinty.VariantBoxed(sinty.VariantText(key)))
-    const parameters = sinty.VariantTuple3(sinty.VariantText("play-favorite"), values.End(), sinty.NewVariantBuilder("a{sv}").End())
+    var platform = sinty.NewVariantBuilder("a{sv}")
+    const parameters = sinty.VariantTuple3(sinty.VariantText("play-favorite"), values.End(), platform.End())
     bus.Call("dev.sinty.radio", "/dev/sinty/radio", "org.freedesktop.Application", "ActivateAction", parameters, 10000,
         fn(reply Option<sinty.Variant>, problem String) void {
             discard reply
