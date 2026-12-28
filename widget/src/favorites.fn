@@ -98,6 +98,7 @@ fn newFavorites(size sinty.WidgetSize) sit.WidgetRef {
 
 fn refresh(card favoritesCard) void {
     if !card.grid.IsAlive() return
+    sit.ReleaseChildren(card.grid)
     while true {
         const child = card.grid.GetFirstChild() else { break }
         card.grid.Remove(child)

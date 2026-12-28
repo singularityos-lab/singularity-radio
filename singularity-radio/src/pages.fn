@@ -65,6 +65,7 @@ fn render() void {
         state.detailPlay = .None
         state.rows.Clear()
     })
+    sit.ReleaseChildren(w.page)
     while true {
         const child = w.page.GetFirstChild() else { break }
         w.page.Remove(child)
