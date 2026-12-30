@@ -1,0 +1,655 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-radio\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, c-format
+msgid "%d Minute"
+msgid_plural "%d Minutes"
+msgstr[0] "%d minuto"
+msgstr[1] "%d minutos"
+
+#, c-format
+msgid "%d station"
+msgid_plural "%d stations"
+msgstr[0] "%d emisora"
+msgstr[1] "%d emisoras"
+
+#, c-format
+msgid "%s votes · %s plays today"
+msgstr "%s votos · %s reproducciones hoy"
+
+msgid "About Radio"
+msgstr "Acerca de Radio"
+
+msgid "Add"
+msgstr "Añadir"
+
+msgid "Add Custom Station"
+msgstr "Añadir emisora personalizada"
+
+msgid "Add Custom Station (Ctrl+N)"
+msgstr "Añadir emisora personalizada (Ctrl+N)"
+
+msgid "Add Custom Station…"
+msgstr "Añadir emisora personalizada…"
+
+msgid "Add to Library"
+msgstr "Añadir a la biblioteca"
+
+msgid "Adds an internet radio stream to your library."
+msgstr "Añade una emisión de radio por internet a tu biblioteca."
+
+msgid "Alarm"
+msgstr "Alarma"
+
+msgid "Alarm Saved, but Clock Failed to Start"
+msgstr "La alarma se guardó, pero Reloj no pudo iniciarse"
+
+msgid "Alarms"
+msgstr "Alarmas"
+
+msgid "Alarms Need Clock"
+msgstr "Las alarmas necesitan Reloj"
+
+msgid "Alarms ring through Clock, where you can also see them"
+msgstr "Las alarmas suenan con Reloj, donde también puedes verlas"
+
+msgid "Back"
+msgstr "Atrás"
+
+msgid "Back (Alt+Left)"
+msgstr "Atrás (Alt+Izquierda)"
+
+msgid "Broadcast"
+msgstr "Emisión"
+
+msgid "Browse Stations"
+msgstr "Explorar emisoras"
+
+#, c-format
+msgid "Buffering %d%%"
+msgstr "Cargando %d%%"
+
+msgid "Buffering…"
+msgstr "Cargando…"
+
+msgid "Can't Save the Library"
+msgstr "No se puede guardar la biblioteca"
+
+#, c-format
+msgid "Can't load the playlist (HTTP %u)."
+msgstr "No se puede cargar la lista de reproducción (HTTP %u)."
+
+msgid "Can't read the stream. The station may be offline."
+msgstr "No se puede leer la emisión. La emisora puede estar desconectada."
+
+msgid "Cancel Sleep Timer"
+msgstr "Cancelar temporizador de apagado"
+
+msgid "Choose a country to see its stations"
+msgstr "Elige un país para ver sus emisoras"
+
+msgid "Choose a genre to see its stations"
+msgstr "Elige un género para ver sus emisoras"
+
+msgid "Choose a language to see its stations"
+msgstr "Elige un idioma para ver sus emisoras"
+
+msgid "Choose a station, a time and the days"
+msgstr "Elige una emisora, una hora y los días"
+
+msgid "Clear"
+msgstr "Borrar"
+
+msgid "Clear History"
+msgstr "Borrar historial"
+
+msgid "Clear History?"
+msgstr "¿Borrar el historial?"
+
+msgid "Clear Recently Played"
+msgstr "Borrar escuchadas recientemente"
+
+msgid "Clear Recently Played?"
+msgstr "¿Borrar las escuchadas recientemente?"
+
+msgid "Clears recent stations. The library stays."
+msgstr "Borra las emisoras recientes. La biblioteca se conserva."
+
+msgid "Clock starts Radio on this station."
+msgstr "Reloj inicia Radio en esta emisora."
+
+msgid "Close Window"
+msgstr "Cerrar ventana"
+
+msgid "Connecting…"
+msgstr "Conectando…"
+
+msgid "Copy Song Title"
+msgstr "Copiar título de la canción"
+
+msgid "Copy Stream Address"
+msgstr "Copiar dirección de la emisión"
+
+msgid "Copy Title"
+msgstr "Copiar título"
+
+msgid "Couldn't open the stream."
+msgstr "No se pudo abrir la emisión."
+
+msgid "Countries"
+msgstr "Países"
+
+msgid "Country"
+msgstr "País"
+
+msgid "Custom Days"
+msgstr "Días personalizados"
+
+msgid "Custom station"
+msgstr "Emisora personalizada"
+
+msgid "Custom…"
+msgstr "Personalizado…"
+
+msgid "Days"
+msgstr "Días"
+
+msgid "Delete"
+msgstr "Eliminar"
+
+msgid "Details"
+msgstr "Detalles"
+
+msgid "Discover"
+msgstr "Descubrir"
+
+msgid "Edit"
+msgstr "Editar"
+
+msgid "Edit Radio Alarm"
+msgstr "Editar radiodespertador"
+
+msgid "Edit Station"
+msgstr "Editar emisora"
+
+msgid "Enabled"
+msgstr "Activado"
+
+msgid "End of Current Song"
+msgstr "Fin de la canción actual"
+
+msgid "End of song"
+msgstr "Fin de la canción"
+
+msgid "Enter an address that starts with http:// or https://."
+msgstr "Introduce una dirección que empiece por http:// o https://."
+
+msgid "Every day"
+msgstr "Todos los días"
+
+msgid "Favorite Stations"
+msgstr "Emisoras favoritas"
+
+msgid "File"
+msgstr "Archivo"
+
+msgid "Find"
+msgstr "Buscar"
+
+msgid "Find a station by name, genre or language"
+msgstr "Encuentra una emisora por nombre, género o idioma"
+
+msgid "Finding stations…"
+msgstr "Buscando emisoras…"
+
+msgid "For example https://stream.example.org/live.mp3 or a .pls or .m3u playlist."
+msgstr "Por ejemplo https://stream.example.org/live.mp3 o una lista .pls o .m3u."
+
+msgid "Fri"
+msgstr "Vie"
+
+msgid "Friday"
+msgstr "Viernes"
+
+msgid "GNU General Public License, version 3 only"
+msgstr "Licencia Pública General de GNU, solo versión 3"
+
+msgid "Genre"
+msgstr "Género"
+
+msgid "Genres"
+msgstr "Géneros"
+
+msgid "Help"
+msgstr "Ayuda"
+
+msgid "History"
+msgstr "Historial"
+
+msgid "Internet radio from around the world."
+msgstr "Radio por internet de todo el mundo."
+
+msgid "Language"
+msgstr "Idioma"
+
+msgid "Languages"
+msgstr "Idiomas"
+
+#, c-format
+msgid "Last Played: %s"
+msgstr "Última reproducción: %s"
+
+msgid "Library"
+msgstr "Biblioteca"
+
+msgid "Listen to a stream by its address"
+msgstr "Escucha una emisión por su dirección"
+
+msgid "Live"
+msgstr "En directo"
+
+#, c-format
+msgid "Live from %s"
+msgstr "En directo desde %s"
+
+msgid "Loading…"
+msgstr "Cargando…"
+
+msgid "Local stations from your country"
+msgstr "Emisoras locales de tu país"
+
+msgid "Location"
+msgstr "Ubicación"
+
+msgid "Mark stations as favorites in Radio to play them from here."
+msgstr "Marca emisoras como favoritas en Radio para reproducirlas desde aquí."
+
+msgid "Minutes"
+msgstr "Minutos"
+
+msgid "Mon"
+msgstr "Lun"
+
+msgid "Monday"
+msgstr "Lunes"
+
+msgid "Move Down"
+msgstr "Bajar"
+
+msgid "Move Up"
+msgstr "Subir"
+
+msgid "Mute"
+msgstr "Silenciar"
+
+msgid "Name"
+msgstr "Nombre"
+
+msgid "Near You"
+msgstr "Cerca de ti"
+
+msgid "New Alarm"
+msgstr "Nueva alarma"
+
+msgid "New Radio Alarm"
+msgstr "Radiodespertador nuevo"
+
+msgid "New Radio Alarm…"
+msgstr "Radiodespertador nuevo…"
+
+msgid "Next Station"
+msgstr "Emisora siguiente"
+
+msgid "No Songs Yet"
+msgstr "Aún no hay canciones"
+
+msgid "No Stations Found"
+msgstr "No se encontraron emisoras"
+
+msgid "No audio playback: the GStreamer playbin element is missing."
+msgstr "Sin reproducción de audio: falta el elemento playbin de GStreamer."
+
+msgid "No recent stations."
+msgstr "No hay emisoras recientes."
+
+msgid "No stations in the library."
+msgstr "No hay emisoras en la biblioteca."
+
+msgid "No stations listed."
+msgstr "No hay emisoras en la lista."
+
+msgid "No stations."
+msgstr "No hay emisoras."
+
+msgid "Nothing Found"
+msgstr "No se encontró nada"
+
+msgid "Nothing Played Yet"
+msgstr "Aún no se ha reproducido nada"
+
+msgid "Offline."
+msgstr "Sin conexión."
+
+msgid "Once"
+msgstr "Una vez"
+
+msgid "Open Website"
+msgstr "Abrir sitio web"
+
+msgid "Pause"
+msgstr "Pausar"
+
+msgid "Paused"
+msgstr "En pausa"
+
+#, c-format
+msgid "Paused · %s"
+msgstr "En pausa · %s"
+
+msgid "Permanently clears the song history."
+msgstr "Borra para siempre el historial de canciones."
+
+msgid "Play"
+msgstr "Reproducir"
+
+#, c-format
+msgid "Play %s"
+msgstr "Reproducir %s"
+
+msgid "Play or Pause"
+msgstr "Reproducir o pausar"
+
+msgid "Play the last station without opening a window"
+msgstr "Reproducir la última emisora sin abrir una ventana"
+
+msgid "Playback"
+msgstr "Reproducción"
+
+msgid "Playback fades out over the last 30 seconds and then stops."
+msgstr "El volumen baja durante los últimos 30 segundos y luego se detiene."
+
+msgid "Popular"
+msgstr "Populares"
+
+msgid "Popular stations in your country"
+msgstr "Emisoras populares en tu país"
+
+msgid "Popular stations, genres and countries"
+msgstr "Emisoras populares, géneros y países"
+
+msgid "Popularity"
+msgstr "Popularidad"
+
+msgid "Previous Station"
+msgstr "Emisora anterior"
+
+msgid "Quality"
+msgstr "Calidad"
+
+msgid "Quit"
+msgstr "Salir"
+
+msgid "Radio"
+msgstr "Radio"
+
+msgid "Radio Alarms"
+msgstr "Radiodespertadores"
+
+msgid "Radio alarms require Clock."
+msgstr "Los radiodespertadores necesitan Reloj."
+
+#, c-format
+msgid "Radio: %s"
+msgstr "Radio: %s"
+
+msgid "Recently Played"
+msgstr "Escuchadas recientemente"
+
+msgid "Reload"
+msgstr "Recargar"
+
+msgid "Remove from History"
+msgstr "Quitar del historial"
+
+msgid "Remove from Library"
+msgstr "Quitar de la biblioteca"
+
+msgid "Repeat"
+msgstr "Repetir"
+
+#, c-format
+msgid "Results for “%s”"
+msgstr "Resultados de «%s»"
+
+msgid "Sat"
+msgstr "Sáb"
+
+msgid "Saturday"
+msgstr "Sábado"
+
+msgid "Save"
+msgstr "Guardar"
+
+msgid "Search Stations"
+msgstr "Buscar emisoras"
+
+msgid "Search by name, genre, country or language."
+msgstr "Busca por nombre, género, país o idioma."
+
+msgid "Search the Web"
+msgstr "Buscar en la web"
+
+msgid "Search the Web for Song"
+msgstr "Buscar la canción en la web"
+
+msgid "Settings"
+msgstr "Ajustes"
+
+msgid "Share…"
+msgstr "Compartir…"
+
+msgid "Show More"
+msgstr "Mostrar más"
+
+msgid "Show Sidebar"
+msgstr "Mostrar barra lateral"
+
+msgid "Sleep Timer"
+msgstr "Temporizador de apagado"
+
+msgid "Sleep Timer…"
+msgstr "Temporizador de apagado…"
+
+msgid "Song history is off. Turn it on in Settings."
+msgstr "El historial de canciones está desactivado. Actívalo en Configuración."
+
+msgid "Songs announced by the stations you listened to"
+msgstr "Canciones anunciadas por las emisoras que escuchaste"
+
+msgid "Start"
+msgstr "Iniciar"
+
+msgid "Station"
+msgstr "Estación"
+
+msgid "Station Unavailable"
+msgstr "Emisora no disponible"
+
+msgid "Station directory by radio-browser.info"
+msgstr "Directorio de emisoras de radio-browser.info"
+
+#, c-format
+msgid "Station directory error (HTTP %u)."
+msgstr "Error del directorio de emisoras (HTTP %u)."
+
+#, c-format
+msgid "Station directory unreachable. %s"
+msgstr "No se puede contactar con el directorio de emisoras. %s"
+
+msgid "Station information from radio-browser.info"
+msgstr "Información de las emisoras de radio-browser.info"
+
+msgid "Stations Are Not Available"
+msgstr "Las emisoras no están disponibles"
+
+msgid "Stations Near You"
+msgstr "Emisoras cerca de ti"
+
+msgid "Stop"
+msgstr "Detener"
+
+msgid "Stop After"
+msgstr "Detener después de"
+
+#, c-format
+msgid "Stops in %s"
+msgstr "Se detiene en %s"
+
+msgid "Stops when the song ends"
+msgstr "Se detiene cuando termina la canción"
+
+msgid "Stream Address"
+msgstr "Dirección de la emisión"
+
+msgid "Sun"
+msgstr "Dom"
+
+msgid "Sunday"
+msgstr "Domingo"
+
+msgid "The alarm needs Clock, which is not installed."
+msgstr "La alarma necesita Reloj, que no está instalado."
+
+msgid "The alarm opens Radio on the station. If Radio fails to start, Clock rings."
+msgstr "La alarma abre Radio en la emisora. Si Radio no se inicia, suena Reloj."
+
+msgid "The most listened stations right now"
+msgstr "Las emisoras más escuchadas ahora"
+
+msgid "The playlist has no stream."
+msgstr "La lista de reproducción no tiene ninguna emisión."
+
+msgid "The playlist loads at playback."
+msgstr "La lista se carga al reproducir."
+
+msgid "The station directory failed to reach this stream at its last check."
+msgstr "El directorio no pudo contactar con esta emisión en su última comprobación."
+
+msgid "The station directory returned nothing."
+msgstr "El directorio de emisoras no devolvió nada."
+
+msgid "The station is busy. Try again later."
+msgstr "La emisora está ocupada. Vuelve a intentarlo más tarde."
+
+msgid "The station is not responding. It may be offline or overloaded."
+msgstr "La emisora no responde. Puede estar desconectada o saturada."
+
+msgid "The station refused the connection."
+msgstr "La emisora rechazó la conexión."
+
+msgid "The station sent no playable audio. It may be offline, or its format is not supported."
+msgstr "La emisora no envió audio reproducible. Puede estar desconectada o su formato no es compatible."
+
+msgid "The station stopped broadcasting."
+msgstr "La emisora dejó de emitir."
+
+msgid "The stream address was not found. The station may have moved."
+msgstr "No se encontró la dirección de la emisión. Puede que la emisora se haya mudado."
+
+msgid "The stream format is not supported. A GStreamer plugin may be missing."
+msgstr "El formato de la emisión no es compatible. Puede faltar un complemento de GStreamer."
+
+msgid "The stream is damaged."
+msgstr "La emisión está dañada."
+
+msgid "This alarm's station was removed from the library."
+msgstr "La emisora de esta alarma se quitó de la biblioteca."
+
+msgid "This is not a valid address."
+msgstr "Esta dirección no es válida."
+
+msgid "This stream is already in your library."
+msgstr "Esta emisión ya está en tu biblioteca."
+
+msgid "Thousands of stations from around the world."
+msgstr "Miles de emisoras de todo el mundo."
+
+msgid "Thu"
+msgstr "Jue"
+
+msgid "Thursday"
+msgstr "Jueves"
+
+msgid "Today"
+msgstr "Hoy"
+
+msgid "Try Again"
+msgstr "Reintentar"
+
+msgid "Tue"
+msgstr "Mar"
+
+msgid "Tuesday"
+msgstr "Martes"
+
+msgid "Unknown station"
+msgstr "Emisora desconocida"
+
+msgid "Unmute"
+msgstr "Activar sonido"
+
+msgid "View"
+msgstr "Ver"
+
+msgid "Volume"
+msgstr "Volumen"
+
+msgid "Volume Down"
+msgstr "Bajar volumen"
+
+msgid "Volume Up"
+msgstr "Subir volumen"
+
+msgid "Wake up to a station. Alarms ring through Clock, also with Radio closed."
+msgstr "Despierta con una emisora. Las alarmas suenan con Reloj, también con Radio cerrada."
+
+msgid "Wake-Up Stations"
+msgstr "Emisoras para despertar"
+
+msgid "Website"
+msgstr "Sitio web"
+
+msgid "Wed"
+msgstr "Mié"
+
+msgid "Wednesday"
+msgstr "Miércoles"
+
+msgid "Weekdays"
+msgstr "Días laborables"
+
+msgid "Weekends"
+msgstr "Fines de semana"
+
+msgid "Yesterday"
+msgstr "Ayer"
+
+msgid "You Are Offline"
+msgstr "No tienes conexión"
+
+msgid "Your Stations"
+msgstr "Tus emisoras"
+
+#, c-format
+msgid "in %d h %d min"
+msgstr "en %d h %d min"
+
+#, c-format
+msgid "in %d min"
+msgstr "en %d min"

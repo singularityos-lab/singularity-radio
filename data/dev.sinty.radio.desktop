@@ -1,15 +1,21 @@
 [Desktop Entry]
 Name=Radio
 Comment=Listen to internet radio stations
+Comment[es]=Escucha emisoras de radio por internet
+Comment[it]=Ascolta stazioni radio via internet
 Exec=singularity-radio
 Icon=dev.sinty.radio
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Player;
 Keywords=radio;internet radio;stream;station;music;listen;
+Keywords[es]=radio;radio por internet;emisión;emisora;música;escuchar;
+Keywords[it]=radio;radio internet;flusso;stazione;musica;ascoltare;
 StartupWMClass=dev.sinty.radio
 Actions=play-last;
 
 [Desktop Action play-last]
 Name=Play Last Station
+Name[es]=Reproducir la última emisora
+Name[it]=Riproduci l'ultima stazione
 Exec=singularity-radio --play-last
